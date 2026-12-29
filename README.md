@@ -104,7 +104,7 @@ Optional: put the three values into your local `.env` (`R2_ACCOUNT_ID`,
    ```bash
    cd repositories/timelens
    git remote add origin git@github.com:<github-user>/timelens.git
-   git push -u origin main
+   git push -u origin master
    ```
 
 ### 3. First capture (test)
@@ -129,7 +129,7 @@ Optional: put the three values into your local `.env` (`R2_ACCOUNT_ID`,
    | Setting | Value |
    |---|---|
    | Project name | `timelens` (gives `<project>.pages.dev`, or a variant if taken) |
-   | Production branch | `main` |
+   | Production branch | `master` |
    | Framework preset | None |
    | Build command | *(empty)* |
    | Build output directory | `public` |
