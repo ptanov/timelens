@@ -53,11 +53,12 @@ Per camera, in parallel:
 
 1. Grab the frame (`curl` for jpeg, `ffmpeg -frames:v 1` for hls); validate
    HTTP status, content type and image header.
-2. Night handling: measure average luma with ffmpeg; if below
-   `NIGHT_LUMA_THRESHOLD`, keep it only if no frame was stored for that camera
-   in the current hour (one frame per hour at night).
-3. Deduplicate: compare SHA-256 with the last entry of today's manifest; skip
-   if identical.
+2. Deduplicate: compare SHA-256 with the last stored frame of the camera;
+   skip if identical.
+3. Record size and average luma (brightness) of the frame. Frames are kept
+   day and night (every 10 minutes); dark frames are small and compress well
+   in the daily video, and night frames still show e.g. snowfall under lights.
+   The viewer can use luma to skip dark frames during playback.
 4. Upload the frame, then update the day manifest, `index.json` (new day only)
    and `status/<cam>.json`.
 

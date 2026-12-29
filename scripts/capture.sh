@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Capture one frame from every camera in TIMELENS_STREAMS and store it.
 #
-# Per camera: grab -> validate -> dedup (sha256) -> night rule -> upload frame
-# -> update day manifest -> update status. Cameras run in parallel; the index
+# Per camera: grab -> validate -> dedup (sha256) -> upload frame -> update day
+# manifest -> update status. Cameras run in parallel; the index
 # is updated once at the end. Exit code is non-zero only if every camera failed.
 #
 # Usage: scripts/capture.sh            (config from env or .env in repo root)
@@ -18,7 +18,6 @@ load_env "$ROOT"
 cd "$ROOT"
 
 : "${TIMELENS_STREAMS:?TIMELENS_STREAMS is not set (see .env.example)}"
-: "${NIGHT_LUMA_THRESHOLD:=30}"
 : "${GRAB_TIMEOUT:=60}"
 
 require_tools curl jq ffmpeg ffprobe sha256sum od timeout
@@ -31,7 +30,6 @@ jq -e 'type == "array" and length > 0 and all(.[]; .id and .type and .url)' \
 RUN_EPOCH=$(date -u +%s)
 RUN_TS=$(date -u -d "@$RUN_EPOCH" +%Y-%m-%dT%H:%M:%SZ)
 RUN_DAY=$(date -u -d "@$RUN_EPOCH" +%F)
-RUN_HOUR_PREFIX=$(date -u -d "@$RUN_EPOCH" +%Y-%m-%dT%H)
 RUN_PATH=$(date -u -d "@$RUN_EPOCH" +%Y/%m/%d/%H%M%S)
 
 WORK=$(mktemp -d)
@@ -75,7 +73,7 @@ image_luma() {  # <file> -> average luma 0..255 (on a 32x32 grayscale thumbnail)
 # --- per camera --------------------------------------------------------------
 
 # Writes "<outcome>\t<detail>" to $WORK/<id>/result.
-# outcome: stored | duplicate | night | error
+# outcome: stored | duplicate | error
 capture_one() {
   local cam="$1" id type url ref
   id=$(jq -r '.id' <<<"$cam")
@@ -149,17 +147,12 @@ _capture_steps() {
     *) outcome=error; detail="cannot read manifest"; return 1 ;;
   esac
 
-  # 4. night rule: when dark, keep only one frame per hour
+  # 4. image info; luma (average brightness) is stored so the viewer can
+  #    tell dark frames apart
   local size w h luma
   size=$(image_size "$frame") || { outcome=error; detail="ffprobe failed"; return 1; }
   w=${size%x*}; h=${size#*x}
   luma=$(image_luma "$frame") || { outcome=error; detail="luma failed"; return 1; }
-  if (( luma < NIGHT_LUMA_THRESHOLD )) &&
-     jq -e --arg p "$RUN_HOUR_PREFIX" 'any(.frames[]; .t | startswith($p))' "$manifest" >/dev/null; then
-    outcome=night
-    detail="luma $luma, already have a frame this hour"
-    return 0
-  fi
 
   # 5. upload frame, then manifest
   storage_put "$frame" "$frame_key" image/jpeg "$CACHE_IMMUTABLE" ||
