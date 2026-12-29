@@ -1,0 +1,27 @@
+name: Keepalive
+
+# GitHub disables scheduled workflows in public repositories after 60 days
+# without repository activity. Re-enabling them through the API once a month
+# keeps the capture running without dummy commits.
+on:
+  schedule:
+    - cron: "17 4 1 * *"
+  workflow_dispatch:
+
+permissions:
+  actions: write
+
+jobs:
+  keepalive:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Re-enable scheduled workflows
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          for wf in capture.yml keepalive.yml; do
+            gh api --silent -X PUT "repos/${REPO}/actions/workflows/${wf}/enable"
+            echo "enabled ${wf}"
+          done

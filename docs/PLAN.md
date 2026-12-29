@@ -79,7 +79,7 @@ For every day older than ~14 days and every camera:
 
 This keeps a year of data within the 10 GB R2 free tier.
 
-## Viewer (`viewer/`, plain HTML/JS/CSS, no build step)
+## Viewer (`viewer/public/`, plain HTML/JS/CSS, no build step)
 
 - Camera picker and a synchronized grid (all cameras at the same moment).
 - Timeline: calendar of days with data, hour strip with frame density.
@@ -94,9 +94,11 @@ This keeps a year of data within the 10 GB R2 free tier.
 
 ## Access control
 
-- A Pages Function middleware checks a secret key (`?key=...` on first visit,
-  then a cookie). Without a valid key every path returns 404.
-- Keys are stored in Pages environment settings, never in the repository;
+- A Pages Function middleware (`viewer/functions/_middleware.js`) checks a
+  secret key (`?key=...` on first visit, then a cookie). Without a valid key
+  every path returns 404. `/media/*` is served from R2 by
+  `viewer/functions/media/[[path]].js`, allowing only the known key layout.
+- Keys are stored in the `ACCESS_KEYS` Pages secret, never in the repository;
   several keys can exist and each can be revoked.
 - Later: per-camera public flag for cameras whose owners agree.
 

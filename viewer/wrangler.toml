@@ -1,0 +1,10 @@
+# Cloudflare Pages project configuration (root directory: viewer/).
+# Static files are in public/, Pages Functions in functions/.
+# The ACCESS_KEYS secret is set in the Cloudflare dashboard, not here.
+name = "timelens"
+pages_build_output_dir = "public"
+compatibility_date = "2025-06-01"
+
+[[r2_buckets]]
+binding = "BUCKET"
+bucket_name = "timelens"

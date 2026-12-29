@@ -181,11 +181,17 @@ wait
 # Summary + collect cameras that stored a frame
 stored_ids=()
 failed=0
+if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+  printf '### Capture %s\n\n| Camera | Result | Detail |\n|---|---|---|\n' "$RUN_TS" >>"$GITHUB_STEP_SUMMARY"
+fi
 for cam in "${CAMERAS[@]}"; do
   id=$(jq -r '.id' <<<"$cam")
   result=$(cat "$WORK/$id/result" 2>/dev/null || printf 'error\tno result')
   outcome=${result%%$'\t'*}
   printf '  %-22s %-10s %s\n' "$id" "$outcome" "${result#*$'\t'}" >&2
+  if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+    printf '| %s | %s | %s |\n' "$id" "$outcome" "${result#*$'\t'}" | tr -d '\r' >>"$GITHUB_STEP_SUMMARY"
+  fi
   [[ "$outcome" == stored ]] && stored_ids+=("$id")
   [[ "$outcome" == error ]] && failed=$((failed + 1))
 done

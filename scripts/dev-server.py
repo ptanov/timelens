@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Local development server for the viewer.
 
-Serves viewer/ at / and the local storage directory (default ./data) at
+Serves viewer/public/ at / and the local storage directory (default ./data) at
 /media/, the same paths the Cloudflare Pages Function uses in production.
 
 Usage: scripts/dev-server.py [--port 8080] [--data ./data]
@@ -49,7 +49,7 @@ def main():
     args = ap.parse_args()
     handler = functools.partial(
         Handler,
-        viewer_dir=os.path.join(ROOT, "viewer"),
+        viewer_dir=os.path.join(ROOT, "viewer", "public"),
         data_dir=os.path.abspath(args.data),
     )
     server = http.server.ThreadingHTTPServer((args.bind, args.port), handler)
