@@ -1,0 +1,221 @@
+#!/usr/bin/env bash
+# Capture one frame from every camera in TIMELENS_STREAMS and store it.
+#
+# Per camera: grab -> validate -> dedup (sha256) -> night rule -> upload frame
+# -> update day manifest -> update status. Cameras run in parallel; the index
+# is updated once at the end. Exit code is non-zero only if every camera failed.
+#
+# Usage: scripts/capture.sh            (config from env or .env in repo root)
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=scripts/lib/common.sh
+. "$ROOT/scripts/lib/common.sh"
+# shellcheck source=scripts/lib/storage.sh
+. "$ROOT/scripts/lib/storage.sh"
+
+load_env "$ROOT"
+cd "$ROOT"
+
+: "${TIMELENS_STREAMS:?TIMELENS_STREAMS is not set (see .env.example)}"
+: "${NIGHT_LUMA_THRESHOLD:=30}"
+: "${GRAB_TIMEOUT:=60}"
+
+require_tools curl jq ffmpeg ffprobe sha256sum od timeout
+storage_init
+
+jq -e 'type == "array" and length > 0 and all(.[]; .id and .type and .url)' \
+  <<<"$TIMELENS_STREAMS" >/dev/null || die "TIMELENS_STREAMS must be a JSON array of {id, type, url}"
+
+# One timestamp for the whole run, so frames of all cameras line up in time.
+RUN_EPOCH=$(date -u +%s)
+RUN_TS=$(date -u -d "@$RUN_EPOCH" +%Y-%m-%dT%H:%M:%SZ)
+RUN_DAY=$(date -u -d "@$RUN_EPOCH" +%F)
+RUN_HOUR_PREFIX=$(date -u -d "@$RUN_EPOCH" +%Y-%m-%dT%H)
+RUN_PATH=$(date -u -d "@$RUN_EPOCH" +%Y/%m/%d/%H%M%S)
+
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+
+# --- frame grabbing --------------------------------------------------------
+
+grab_jpeg() {  # <url> <referer> <out>
+  local url="$1" ref="$2" out="$3"
+  local args=(--fail --silent --show-error --location --max-time 30
+              --retry 2 --retry-delay 3 -A "$USER_AGENT" -o "$out")
+  [[ -n "$ref" ]] && args+=(-e "$ref")
+  curl "${args[@]}" "$url"
+}
+
+grab_hls() {  # <url> <referer> <out>
+  local url="$1" ref="$2" out="$3"
+  local args=(-nostdin -hide_banner -loglevel error -rw_timeout 15000000
+              -user_agent "$USER_AGENT")
+  [[ -n "$ref" ]] && args+=(-headers "Referer: ${ref}"$'\r\n')
+  timeout "$GRAB_TIMEOUT" ffmpeg "${args[@]}" -i "$url" \
+    -frames:v 1 -q:v 2 -update 1 -y "$out"
+}
+
+is_jpeg() {  # <file>: JPEG magic bytes and a sane size
+  [[ -s "$1" ]] && (( $(stat -c %s "$1") > 1024 )) &&
+    [[ "$(head -c 3 "$1" | od -An -tx1 | tr -d ' \n')" == "ffd8ff" ]]
+}
+
+image_size() {  # <file> -> "WxH"
+  ffprobe -v error -select_streams v:0 -show_entries stream=width,height \
+    -of csv=p=0:s=x "$1"
+}
+
+image_luma() {  # <file> -> average luma 0..255 (on a 32x32 grayscale thumbnail)
+  ffmpeg -nostdin -v error -i "$1" -vf "scale=32:32,format=gray" -f rawvideo - |
+    od -An -tu1 -v |
+    awk '{ for (i = 1; i <= NF; i++) { s += $i; n++ } } END { printf "%d", n ? s / n : 0 }'
+}
+
+# --- per camera --------------------------------------------------------------
+
+# Writes "<outcome>\t<detail>" to $WORK/<id>/result.
+# outcome: stored | duplicate | night | error
+capture_one() {
+  local cam="$1" id type url ref
+  id=$(jq -r '.id' <<<"$cam")
+  type=$(jq -r '.type' <<<"$cam")
+  url=$(jq -r '.url' <<<"$cam")
+  ref=$(jq -r '.referer // empty' <<<"$cam")
+
+  local dir="$WORK/$id"
+  mkdir -p "$dir"
+  local frame="$dir/frame.jpg" manifest="$dir/manifest.json" status="$dir/status.json"
+  local manifest_key="manifests/$id/$RUN_DAY.json" status_key="status/$id.json"
+  local frame_key="frames/$id/$RUN_PATH.jpg"
+
+  # Previous status (best effort; missing or unreadable -> start fresh)
+  if ! storage_get "$status_key" "$status" 2>/dev/null; then
+    jq -n --arg id "$id" '{id: $id}' >"$status"
+  fi
+
+  local outcome="" detail="" sha=""
+  _capture_steps || true
+  [[ -n "$outcome" ]] || { outcome=error; detail=${detail:-"unknown failure"}; }
+
+  # Update status for every outcome
+  jq --arg ts "$RUN_TS" --arg outcome "$outcome" --arg detail "$detail" \
+     --arg key "$frame_key" --arg sha "${sha:-}" '
+    .last_attempt = $ts
+    | .last_outcome = $outcome
+    | if $outcome == "error" then
+        .last_error = $detail | .last_error_at = $ts
+        | .consecutive_failures = ((.consecutive_failures // 0) + 1)
+        | .offline_since = (.offline_since // $ts)
+      else
+        .last_success = $ts | .consecutive_failures = 0 | .offline_since = null
+      end
+    | if $outcome == "stored" then .last_frame = {t: $ts, key: $key, sha256: $sha} else . end
+  ' "$status" >"$status.new" && mv "$status.new" "$status"
+  storage_put "$status" "$status_key" application/json "$CACHE_NONE" ||
+    log "warning: could not write $status_key"
+
+  printf '%s\t%s\n' "$outcome" "$detail" >"$dir/result"
+}
+
+# Runs inside capture_one; sets outcome/detail/sha. Returns non-zero on error.
+_capture_steps() {
+  # 1. grab
+  case "$type" in
+    jpeg) grab_jpeg "$url" "$ref" "$frame" 2>"$dir/grab.err" ;;
+    hls)  grab_hls  "$url" "$ref" "$frame" 2>"$dir/grab.err" ;;
+    *)    false ;;
+  esac || {
+    outcome=error
+    detail="grab failed ($type): $(tr '\n' ' ' <"$dir/grab.err" | sed -E "s#https?://[^ ]+#<url>#g" | cut -c1-200)"
+    return 1
+  }
+  is_jpeg "$frame" || { outcome=error; detail="not a valid JPEG"; return 1; }
+
+  # 2. dedup against the last stored frame
+  sha=$(sha256sum "$frame" | awk '{print $1}')
+  if [[ "$sha" == "$(jq -r '.last_frame.sha256 // empty' "$status")" ]]; then
+    outcome=duplicate
+    detail="same as $(jq -r '.last_frame.t' "$status")"
+    return 0
+  fi
+
+  # 3. day manifest (must be readable - never overwrite on a read error)
+  local rc=0
+  storage_get "$manifest_key" "$manifest" || rc=$?
+  case $rc in
+    0) ;;
+    1) jq -n --arg id "$id" --arg day "$RUN_DAY" '{camera: $id, date: $day, frames: []}' >"$manifest" ;;
+    *) outcome=error; detail="cannot read manifest"; return 1 ;;
+  esac
+
+  # 4. night rule: when dark, keep only one frame per hour
+  local size w h luma
+  size=$(image_size "$frame") || { outcome=error; detail="ffprobe failed"; return 1; }
+  w=${size%x*}; h=${size#*x}
+  luma=$(image_luma "$frame") || { outcome=error; detail="luma failed"; return 1; }
+  if (( luma < NIGHT_LUMA_THRESHOLD )) &&
+     jq -e --arg p "$RUN_HOUR_PREFIX" 'any(.frames[]; .t | startswith($p))' "$manifest" >/dev/null; then
+    outcome=night
+    detail="luma $luma, already have a frame this hour"
+    return 0
+  fi
+
+  # 5. upload frame, then manifest
+  storage_put "$frame" "$frame_key" image/jpeg "$CACHE_IMMUTABLE" ||
+    { outcome=error; detail="upload failed"; return 1; }
+  jq --arg t "$RUN_TS" --arg key "$frame_key" --arg sha "$sha" \
+     --argjson w "$w" --argjson h "$h" --argjson luma "$luma" \
+     '.frames += [{t: $t, key: $key, sha256: $sha, w: $w, h: $h, luma: $luma}]' \
+     "$manifest" >"$manifest.new" && mv "$manifest.new" "$manifest"
+  storage_put "$manifest" "$manifest_key" application/json "$CACHE_NONE" ||
+    { outcome=error; detail="manifest upload failed"; return 1; }
+
+  outcome=stored
+  detail="${w}x${h}, $(( $(stat -c %s "$frame") / 1024 )) KB, luma $luma"
+}
+
+# --- main ----------------------------------------------------------------------
+
+log "run $RUN_TS, backend ${STORAGE_BACKEND:-local}"
+
+mapfile -t CAMERAS < <(jq -c '.[]' <<<"$TIMELENS_STREAMS")
+for cam in "${CAMERAS[@]}"; do
+  ( export LOG_TAG; LOG_TAG=$(jq -r '.id' <<<"$cam"); capture_one "$cam" ) &
+done
+wait
+
+# Summary + collect cameras that stored a frame
+stored_ids=()
+failed=0
+for cam in "${CAMERAS[@]}"; do
+  id=$(jq -r '.id' <<<"$cam")
+  result=$(cat "$WORK/$id/result" 2>/dev/null || printf 'error\tno result')
+  outcome=${result%%$'\t'*}
+  printf '  %-22s %-10s %s\n' "$id" "$outcome" "${result#*$'\t'}" >&2
+  [[ "$outcome" == stored ]] && stored_ids+=("$id")
+  [[ "$outcome" == error ]] && failed=$((failed + 1))
+done
+
+# Index: camera list (id + label only, never URLs) and available days
+index="$WORK/index.json"
+rc=0
+storage_get index.json "$index" || rc=$?
+if (( rc == 2 )); then
+  log "warning: cannot read index.json, not updating it"
+else
+  (( rc == 1 )) && echo '{"cameras": [], "days": {}}' >"$index"
+  stored_json=$(printf '%s\n' "${stored_ids[@]+"${stored_ids[@]}"}" | jq -R 'select(length > 0)' | jq -s .)
+  jq -S --argjson streams "$TIMELENS_STREAMS" --argjson stored "$stored_json" --arg day "$RUN_DAY" '
+    .cameras = [$streams[] | {id, label: (.label // .id)}]
+    | reduce $stored[] as $id (.; .days[$id] = ((.days[$id] // []) + [$day] | unique))
+  ' "$index" >"$index.new"
+  if ! cmp -s <(jq -S . "$index") "$index.new" || (( rc == 1 )); then
+    storage_put "$index.new" index.json application/json "$CACHE_NONE" || log "warning: index upload failed"
+  fi
+fi
+
+if (( failed == ${#CAMERAS[@]} )); then
+  die "all cameras failed"
+fi
+log "done: ${#stored_ids[@]} stored, $failed failed"
