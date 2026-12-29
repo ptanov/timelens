@@ -11,13 +11,14 @@
   <header class="bar">
     <div class="brand">TimeLens</div>
     <div class="group" role="tablist" aria-label="View">
-      <button id="modeSingle" class="seg" aria-pressed="true">Camera</button>
-      <button id="modeGrid" class="seg" aria-pressed="false">Grid</button>
+      <button id="modeSingle" class="seg" aria-pressed="true" title="Single camera (G)">Camera</button>
+      <button id="modeGrid" class="seg" aria-pressed="false" title="All cameras (G)">Grid</button>
     </div>
-    <select id="camera" aria-label="Camera"></select>
-    <select id="day" aria-label="Day"></select>
+    <select id="camera" aria-label="Camera" title="Camera (C, 1-9)"></select>
+    <select id="day" aria-label="Day" title="Day (, and .)"></select>
     <div class="spacer"></div>
     <span id="status" class="status" hidden></span>
+    <button id="helpBtn" class="help-btn" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">?</button>
   </header>
 
   <main id="stage" class="stage">
@@ -29,15 +30,26 @@
       <div class="zoom-hud" id="zoomHud" hidden></div>
     </div>
     <div id="grid" class="grid" hidden></div>
+    <div id="flash" class="flash" hidden></div>
   </main>
+
+  <div id="help" class="help" hidden role="dialog" aria-modal="true" aria-labelledby="helpTitle">
+    <div class="help-card">
+      <div class="help-head">
+        <h2 id="helpTitle">Keyboard shortcuts</h2>
+        <button class="help-close" aria-label="Close">&times;</button>
+      </div>
+      <div class="help-body"></div>
+    </div>
+  </div>
 
   <footer class="controls">
     <div class="row">
-      <button id="prev" title="Previous frame (Left)">&#9664;&#9664;</button>
+      <button id="prev" title="Previous frame (Left arrow)">&#9664;&#9664;</button>
       <button id="reverse" title="Play backwards (R)">&#9664;</button>
       <button id="play" class="primary" title="Play / pause (Space)">&#9654;</button>
-      <button id="next" title="Next frame (Right)">&#9654;&#9654;</button>
-      <label class="speed">
+      <button id="next" title="Next frame (Right arrow)">&#9654;&#9654;</button>
+      <label class="speed" title="Speed ([ and ])">
         <span>Speed</span>
         <select id="speed">
           <option value="2">2 fps</option>

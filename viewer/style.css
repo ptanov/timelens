@@ -122,7 +122,7 @@ button[aria-pressed="true"] { background: #2a3a52; border-color: var(--accent); 
   cursor: pointer;
   min-height: 180px;
 }
-.tile img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.tile img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; display: block; }
 .tile .label {
   position: absolute; left: 6px; top: 6px;
   background: #000b; padding: 2px 8px; border-radius: 4px; font-size: 12px;
@@ -148,8 +148,104 @@ button[aria-pressed="true"] { background: #2a3a52; border-color: var(--accent); 
 }
 .timeline canvas { width: 100%; height: 100%; display: block; }
 
+/* --- shortcut feedback & help ------------------------------------------ */
+.flash {
+  position: absolute; left: 50%; top: 14px; transform: translateX(-50%);
+  background: #000c; color: var(--text);
+  padding: 6px 14px; border-radius: 8px; font-weight: 600;
+  pointer-events: none;
+}
+.help-btn { min-width: 34px; font-weight: 700; }
+.help {
+  position: fixed; inset: 0; z-index: 10;
+  background: #0009;
+  display: grid; place-items: center;
+  padding: 16px;
+}
+.help-card {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  max-width: 720px; width: 100%;
+  max-height: 100%; overflow: auto;
+  padding: 16px 20px 20px;
+}
+.help-head { display: flex; align-items: center; justify-content: space-between; }
+.help-head h2 { margin: 0; font-size: 18px; }
+.help-close { font-size: 18px; line-height: 1; }
+.help-body { columns: 2 300px; column-gap: 32px; }
+.help-body section { break-inside: avoid; }
+.help-body h3 {
+  margin: 14px 0 6px; font-size: 12px; text-transform: uppercase;
+  letter-spacing: .06em; color: var(--muted); break-after: avoid;
+}
+.help-body dl {
+  display: grid; grid-template-columns: auto 1fr; gap: 6px 12px;
+  margin: 0; align-items: center; break-inside: avoid;
+}
+.help-body dt { white-space: nowrap; }
+.help-body dd { margin: 0; color: var(--muted); }
+kbd {
+  display: inline-block; min-width: 22px; margin-right: 3px;
+  padding: 1px 6px; text-align: center;
+  font: 12px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--text); background: var(--panel-2);
+  border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px;
+}
+
+/* --- phones & tablets ------------------------------------------------------ */
+
+/* Finger-sized targets */
+@media (pointer: coarse) {
+  button, select { min-height: 44px; }
+  button { min-width: 44px; }
+  .timeline { height: 52px; }
+}
+
+/* Narrow screens: one column, scrollable grid of 16:9 tiles */
 @media (max-width: 640px) {
   .brand { display: none; }
   .speed span { display: none; }
-  .grid { grid-template-columns: 1fr; }
+  .grid {
+    grid-template-columns: 1fr;
+    grid-auto-rows: max-content;
+    align-content: start;
+  }
+  .tile { min-height: 0; }
+  .tile::before { content: ""; display: block; padding-top: 56.25%; } /* 16:9 */
+  /* header: [Camera|Grid] [day] [?] on the first row, camera picker below */
+  .bar .spacer { display: none; }
+  #day { flex: 1; min-width: 0; }
+  #camera { order: 10; flex: 1 1 100%; min-width: 0; }
+  .status { order: 11; }
+}
+
+/* Phone in landscape: frame fills the screen, controls float over it and a
+   tap on the frame shows/hides them (body.chrome-hidden). */
+@media (orientation: landscape) and (max-height: 500px) {
+  body { display: block; }
+  .stage { position: fixed; inset: 0; }
+  .bar, .controls {
+    position: fixed; left: 0; right: 0; z-index: 5;
+    background: #161b22e0;
+    transition: opacity .2s, transform .2s;
+  }
+  .bar {
+    top: 0; flex-wrap: nowrap; padding-top: 4px; padding-bottom: 4px;
+    padding-left: max(12px, env(safe-area-inset-left));
+    padding-right: max(12px, env(safe-area-inset-right));
+  }
+  .controls {
+    bottom: 0; padding-top: 4px;
+    padding-left: max(12px, env(safe-area-inset-left));
+    padding-right: max(12px, env(safe-area-inset-right));
+  }
+  .brand, .speed span, #counter { display: none; }
+  .timeline { height: 36px; margin-top: 4px; }
+  #time { font-size: 16px; }
+  body.chrome-hidden .bar { opacity: 0; transform: translateY(-100%); pointer-events: none; }
+  body.chrome-hidden .controls { opacity: 0; transform: translateY(100%); pointer-events: none; }
+  .grid { grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); grid-auto-rows: max-content; align-content: start; padding-top: 56px; padding-bottom: 110px; }
+  .tile { min-height: 0; }
+  .tile::before { content: ""; display: block; padding-top: 56.25%; } /* 16:9 */
 }

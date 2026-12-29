@@ -14,9 +14,12 @@ const TZ = 'Europe/Sofia';
 const HOUR = 3600e3;
 const DAY = 24 * HOUR;
 const LIVE_REFRESH_MS = 60e3;
-const PRELOAD_AHEAD = 24;
+// Phones/tablets: keep far fewer decoded full-resolution frames in memory
+// (a 3200x1800 frame is ~23 MB decoded; iOS Safari kills pages that use too much).
+const IS_TOUCH = matchMedia('(pointer: coarse)').matches || /[?&]touch\b/.test(location.search);
+const PRELOAD_AHEAD = IS_TOUCH ? 10 : 24;
 const PRELOAD_CONCURRENCY = 6;
-const CACHE_LIMIT = 160;
+const CACHE_LIMIT = IS_TOUCH ? 24 : 160;
 const GRID_STALE_MS = 15 * 60e3;
 const MAX_ZOOM = 24;
 
@@ -29,6 +32,7 @@ const el = {
   prev: $('prev'), next: $('next'), play: $('play'), reverse: $('reverse'),
   speed: $('speed'), live: $('live'), time: $('time'), counter: $('counter'),
   timeline: $('timeline'), timelineCanvas: $('timelineCanvas'),
+  help: $('help'), helpBtn: $('helpBtn'), flash: $('flash'),
 };
 
 // The frame is drawn on a canvas (decoded images, no flicker, easy zoom math).
@@ -304,7 +308,7 @@ el.viewport.addEventListener('wheel', (e) => {
 const pointers = new Map();
 let pinch = null;
 el.viewport.addEventListener('pointerdown', (e) => {
-  el.viewport.setPointerCapture(e.pointerId);
+  try { el.viewport.setPointerCapture(e.pointerId); } catch { /* synthetic or already released */ }
   pointers.set(e.pointerId, localPoint(e));
   el.viewport.classList.add('dragging');
   if (pointers.size === 2) {
@@ -340,6 +344,58 @@ const endPointer = (e) => {
 el.viewport.addEventListener('pointerup', endPointer);
 el.viewport.addEventListener('pointercancel', endPointer);
 el.viewport.addEventListener('dblclick', resetZoom);
+
+// ---------------------------------------------------------------- touch gestures
+// tap: show/hide controls (phone landscape); double-tap: reset zoom;
+// swipe (not zoomed): left/right = next/previous frame, up/down = next/previous camera.
+
+const TAP_MS = 300, TAP_MOVE = 12, SWIPE_MIN = 50, SWIPE_MS = 700;
+let gesture = null, lastTap = null, tapTimer = null;
+
+function gestureStart(e) {
+  if (e.pointerType === 'mouse') return;
+  if (pointers.size === 1) gesture = { x: e.clientX, y: e.clientY, t: performance.now(), multi: false };
+  else if (gesture) gesture.multi = true;
+}
+function gestureEnd(e) {
+  if (e.pointerType === 'mouse' || !gesture || pointers.size) return;
+  const g = gesture;
+  gesture = null;
+  if (g.multi) return;
+  const dx = e.clientX - g.x, dy = e.clientY - g.y, dt = performance.now() - g.t;
+  if (Math.hypot(dx, dy) < TAP_MOVE && dt < TAP_MS) { onTap(e); return; }
+  const zoomed = view.img && view.scale > view.fit * 1.01;
+  if (zoomed || dt > SWIPE_MS) return;
+  if (Math.abs(dx) > SWIPE_MIN && Math.abs(dx) > 1.5 * Math.abs(dy)) step(dx < 0 ? 1 : -1);
+  else if (Math.abs(dy) > SWIPE_MIN && Math.abs(dy) > 1.5 * Math.abs(dx)) {
+    selectCamera(state.index.cameras.findIndex((c) => c.id === state.cam) + (dy < 0 ? 1 : -1));
+  }
+}
+function onTap(e) {
+  const now = performance.now();
+  if (lastTap && now - lastTap.t < TAP_MS && Math.hypot(e.clientX - lastTap.x, e.clientY - lastTap.y) < 40) {
+    clearTimeout(tapTimer);
+    lastTap = null;
+    resetZoom();
+    return;
+  }
+  lastTap = { t: now, x: e.clientX, y: e.clientY };
+  clearTimeout(tapTimer);
+  tapTimer = setTimeout(() => { lastTap = null; toggleChrome(); }, TAP_MS);
+}
+el.viewport.addEventListener('pointerdown', gestureStart);
+el.viewport.addEventListener('pointerup', gestureEnd);
+el.viewport.addEventListener('pointercancel', () => { gesture = null; });
+
+// Phone in landscape: the frame fills the screen, controls float on top and
+// are shown/hidden with a tap.
+const phoneLandscape = matchMedia('(orientation: landscape) and (max-height: 500px)');
+function toggleChrome(show) {
+  if (!phoneLandscape.matches) return;
+  const hidden = document.body.classList.contains('chrome-hidden');
+  document.body.classList.toggle('chrome-hidden', show === undefined ? !hidden : !show);
+}
+phoneLandscape.addEventListener('change', () => document.body.classList.remove('chrome-hidden'));
 new ResizeObserver(resizeCanvas).observe(el.viewport);
 
 // ---------------------------------------------------------------- grid view
@@ -626,23 +682,178 @@ el.next.addEventListener('click', () => step(1));
 el.speed.addEventListener('change', () => { state.fps = +el.speed.value; });
 el.live.addEventListener('click', () => setLive(!state.live));
 
+// ---------------------------------------------------------------- keyboard
+
+const SPEEDS = [...el.speed.options].map((o) => +o.value);
+
+function changeSpeed(d) {
+  const i = Math.max(0, Math.min(SPEEDS.length - 1, SPEEDS.indexOf(state.fps) + d));
+  state.fps = SPEEDS[i];
+  el.speed.value = String(state.fps);
+  flash(`${state.fps} fps`);
+}
+
+function jumpTime(deltaMs) {
+  if (!state.times.length) return;
+  pause(); setLive(false);
+  let i = nearestIndex(state.times, state.times[state.idx] + deltaMs);
+  if (i === state.idx) i += Math.sign(deltaMs);
+  show(i);
+}
+
+function selectCamera(i) {
+  const cams = state.index.cameras;
+  if (!cams.length) return;
+  const c = cams[((i % cams.length) + cams.length) % cams.length];
+  state.cam = c.id;
+  el.camera.value = c.id;
+  flash(c.label);
+  if (state.mode === 'grid') { setMode('single'); return; }
+  view.img = null; view.size = '';
+  loadView();
+}
+
+function changeDay(d) {  // d = -1 older, +1 newer
+  const days = availableDays();           // newest first
+  const i = days.indexOf(state.day) - d;
+  if (i < 0 || i >= days.length) { flash(d < 0 ? 'No older day' : 'No newer day'); return; }
+  setLive(false);
+  state.day = days[i];
+  el.day.value = state.day;
+  state.times = [];
+  flash(el.day.selectedOptions[0]?.text || state.day);
+  loadView({ keepTime: false });
+}
+
+function panBy(dx, dy) {
+  if (state.mode !== 'single' || !view.img) return;
+  const r = el.viewport.getBoundingClientRect();
+  view.tx -= dx * r.width * 0.15;
+  view.ty -= dy * r.height * 0.15;
+  clampView();
+  draw();
+}
+
+function toggleFullscreen() {
+  if (document.fullscreenElement) document.exitFullscreen();
+  else document.documentElement.requestFullscreen?.();
+}
+
+let flashTimer = null;
+function flash(text) {
+  el.flash.textContent = text;
+  el.flash.hidden = false;
+  clearTimeout(flashTimer);
+  flashTimer = setTimeout(() => { el.flash.hidden = true; }, 900);
+}
+
+const SHORTCUTS = [
+  ['Playback', [
+    [['Space'], 'Play / pause'],
+    [['R'], 'Play backwards'],
+    [['\u2190', '\u2192'], 'Previous / next frame'],
+    [['Shift', '\u2190', '\u2192'], '10 frames back / forward'],
+    [['\u2193', '\u2191'], '1 hour back / forward'],
+    [['Home', 'End'], 'First / last frame of the day'],
+    [['[', ']'], 'Slower / faster'],
+    [['L'], 'Live (latest frame, auto refresh)'],
+  ]],
+  ['Navigation', [
+    [['C', 'Shift C'], 'Next / previous camera'],
+    [['1', '\u2026', '9'], 'Camera by number'],
+    [[',', '.'], 'Previous / next day'],
+    [['G'], 'Toggle grid / single camera'],
+  ]],
+  ['View', [
+    [['+', '\u2212'], 'Zoom in / out'],
+    [['W', 'A', 'S', 'D'], 'Pan when zoomed'],
+    [['0'], 'Reset zoom'],
+    [['F'], 'Fullscreen'],
+    [['?'], 'Show / hide this help'],
+  ]],
+];
+
+const GESTURES = [
+  ['Picture', [
+    [['Pinch'], 'Zoom in / out'],
+    [['Drag'], 'Pan when zoomed'],
+    [['Double-tap'], 'Reset zoom'],
+    [['Swipe \u2190 \u2192'], 'Next / previous frame'],
+    [['Swipe \u2191 \u2193'], 'Next / previous camera'],
+    [['Tap'], 'Show / hide controls (landscape)'],
+  ]],
+  ['Timeline', [
+    [['Drag'], 'Scrub through the day'],
+  ]],
+];
+
+function buildHelp() {
+  const body = el.help.querySelector('.help-body');
+  body.replaceChildren();
+  document.getElementById('helpTitle').textContent = IS_TOUCH ? 'Touch gestures' : 'Keyboard shortcuts';
+  for (const [title, rows] of (IS_TOUCH ? GESTURES : SHORTCUTS)) {
+    const h = document.createElement('h3');
+    h.textContent = title;
+    const dl = document.createElement('dl');
+    for (const [keys, desc] of rows) {
+      const dt = document.createElement('dt');
+      for (const k of keys) {
+        const kbd = document.createElement('kbd');
+        kbd.textContent = k;
+        dt.append(kbd);
+      }
+      const dd = document.createElement('dd');
+      dd.textContent = desc;
+      dl.append(dt, dd);
+    }
+    const section = document.createElement('section');
+    section.append(h, dl);
+    body.append(section);
+  }
+}
+function toggleHelp(show = el.help.hidden) { el.help.hidden = !show; }
+el.helpBtn.addEventListener('click', () => toggleHelp());
+el.help.addEventListener('click', (e) => { if (e.target === el.help || e.target.closest('.help-close')) toggleHelp(false); });
+buildHelp();
+
 document.addEventListener('keydown', (e) => {
   if (e.target.tagName === 'SELECT' || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (!el.help.hidden) {
+    if (e.key === 'Escape' || e.key === '?') { e.preventDefault(); toggleHelp(false); }
+    return;
+  }
   const r = el.viewport.getBoundingClientRect();
-  switch (e.key) {
-    case ' ': e.preventDefault(); play(1); break;
-    case 'ArrowLeft': e.preventDefault(); step(e.shiftKey ? -10 : -1); break;
-    case 'ArrowRight': e.preventDefault(); step(e.shiftKey ? 10 : 1); break;
+  const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+  switch (k) {
+    case ' ': play(1); break;
+    case 'r': play(-1); break;
+    case 'ArrowLeft': step(e.shiftKey ? -10 : -1); break;
+    case 'ArrowRight': step(e.shiftKey ? 10 : 1); break;
+    case 'ArrowDown': jumpTime(-HOUR); break;
+    case 'ArrowUp': jumpTime(HOUR); break;
     case 'Home': step(-state.times.length); break;
     case 'End': step(state.times.length); break;
-    case 'r': case 'R': play(-1); break;
-    case 'l': case 'L': setLive(!state.live); break;
-    case 'g': case 'G': setMode(state.mode === 'grid' ? 'single' : 'grid'); break;
+    case '[': changeSpeed(-1); break;
+    case ']': changeSpeed(1); break;
+    case 'l': setLive(!state.live); break;
+    case 'c': selectCamera(state.index.cameras.findIndex((c) => c.id === state.cam) + (e.shiftKey ? -1 : 1)); break;
+    case ',': case '<': changeDay(-1); break;
+    case '.': case '>': changeDay(1); break;
+    case 'g': setMode(state.mode === 'grid' ? 'single' : 'grid'); break;
     case '+': case '=': zoomAt(r.width / 2, r.height / 2, 1.25); break;
-    case '-': zoomAt(r.width / 2, r.height / 2, 0.8); break;
+    case '-': case '_': zoomAt(r.width / 2, r.height / 2, 0.8); break;
     case '0': resetZoom(); break;
-    default: return;
+    case 'w': panBy(0, -1); break;
+    case 's': panBy(0, 1); break;
+    case 'a': panBy(-1, 0); break;
+    case 'd': panBy(1, 0); break;
+    case 'f': toggleFullscreen(); break;
+    case '?': toggleHelp(true); break;
+    default:
+      if (/^[1-9]$/.test(k)) { selectCamera(+k - 1); break; }
+      return;
   }
+  e.preventDefault();
 });
 
 // ---------------------------------------------------------------- start
