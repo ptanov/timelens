@@ -1,0 +1,119 @@
+# TimeLens - plan
+
+## Goal
+
+Capture a frame from several webcams every 10 minutes, keep an archive, and
+play it back as a timelapse in a browser with timeline navigation and
+security-camera style zoom/pan. Target cost: $0 (free tiers, one account per
+provider).
+
+## Architecture
+
+```
+GitHub (public repo, code only)            Cloudflare (one account)
++-----------------------------+            +--------------------------------------+
+| Actions: capture every 10m  |--S3 API--> | R2 bucket "timelens" (private)       |
+| Actions: nightly compaction |--S3 API--> |   frames/ manifests/ videos/ status/ |
+| Secret: TIMELENS_STREAMS    |            |                ^ binding             |
++-----------------------------+            | Pages: viewer + /media/* Function    |
+                                           | Access: secret-key links             |
+                                           +--------------------------------------+
+                                  timelens.<your-domain>  (CNAME -> <project>.pages.dev)
+```
+
+- The R2 bucket is never public. The viewer reads objects through a Pages
+  Function on the same origin (no CORS, no public bucket).
+- Camera source URLs exist only in the `TIMELENS_STREAMS` secret / local `.env`.
+
+## Cameras
+
+Defined in `TIMELENS_STREAMS` (JSON array of `{id, label, type, url, referer?}`).
+
+- `type: jpeg` - direct snapshot URL, downloaded with `curl`, stored as-is.
+- `type: hls`  - `.m3u8` stream, one frame grabbed with `ffmpeg`, stored as
+  JPEG at full resolution (no scaling).
+- Optional `referer` is sent as an HTTP header (only with the owner's consent).
+- A camera that is down is skipped and recorded in its status; it is picked up
+  again automatically when it comes back.
+
+## Storage layout (R2, UTC)
+
+```
+frames/<cam>/YYYY/MM/DD/HHMMSS.jpg      full-resolution frames (last ~14 days)
+manifests/<cam>/YYYY-MM-DD.json         [{t, key, sha256, w, h, luma}] per day
+videos/<cam>/YYYY/MM/DD.mp4             compacted older days
+videos/<cam>/YYYY/MM/DD.json            frame index -> timestamp for the video
+status/<cam>.json                       last success, last error, offline since
+index.json                              cameras (id, label) + available days
+```
+
+## Capture (`scripts/capture.sh`, every 10 minutes)
+
+Per camera, in parallel:
+
+1. Grab the frame (`curl` for jpeg, `ffmpeg -frames:v 1` for hls); validate
+   HTTP status, content type and image header.
+2. Night handling: measure average luma with ffmpeg; if below
+   `NIGHT_LUMA_THRESHOLD`, keep it only if no frame was stored for that camera
+   in the current hour (one frame per hour at night).
+3. Deduplicate: compare SHA-256 with the last entry of today's manifest; skip
+   if identical.
+4. Upload the frame, then update the day manifest, `index.json` (new day only)
+   and `status/<cam>.json`.
+
+- Storage backends: `s3` (R2 via `aws s3 --endpoint-url`) and `local`
+  (directory, for development without any accounts).
+- The run fails only if every camera fails.
+- Workflow `concurrency` group prevents overlapping runs updating manifests.
+- Approx. R2 operations: ~55k Class A / month (free: 1M).
+
+## Compaction (`scripts/compact.sh`, nightly)
+
+For every day older than ~14 days and every camera:
+
+1. Download the day's frames.
+2. Encode one H.264 MP4 at original resolution (plays in every browser).
+3. Write the frame -> timestamp index, verify frame count.
+4. Delete the individual frames.
+
+This keeps a year of data within the 10 GB R2 free tier.
+
+## Viewer (`viewer/`, plain HTML/JS/CSS, no build step)
+
+- Camera picker and a synchronized grid (all cameras at the same moment).
+- Timeline: calendar of days with data, hour strip with frame density.
+  Times shown in Europe/Sofia.
+- Playback: play/pause, reverse, frame step, speed, slider, keyboard
+  shortcuts, preloading of upcoming frames.
+- Zoom/pan: wheel zoom around the cursor, drag to pan, pinch and one-finger
+  pan on touch, double-click to reset; zoom stays while playing.
+- Live mode: periodic refresh, "camera offline since ..." badge.
+- Compacted days play from the daily MP4 with the same controls.
+- Shareable URL state (camera, time, zoom).
+
+## Access control
+
+- A Pages Function middleware checks a secret key (`?key=...` on first visit,
+  then a cookie). Without a valid key every path returns 404.
+- Keys are stored in Pages environment settings, never in the repository;
+  several keys can exist and each can be revoked.
+- Later: per-camera public flag for cameras whose owners agree.
+
+## Free tier limits to watch
+
+- R2 storage 10 GB (compaction keeps us under it; usage printed in the log).
+- Pages Functions 100k requests/day.
+- GitHub scheduled workflows can be delayed or skipped; they are disabled
+  after 60 days without repository activity (nightly job keeps the repo active).
+- R2 may require a payment method on file even on the free tier.
+
+## Roadmap
+
+1. Repository skeleton, `.env.example`, this plan.
+2. `capture.sh` with the local backend, tested against the real cameras.
+3. Viewer v1 locally on the captured frames.
+4. Cloud setup (GitHub repo, R2 bucket + token, Pages project, CNAME,
+   access keys), `s3` backend, capture workflow.
+5. Viewer v2: full timeline, grid, zoom/pan, live mode.
+6. Nightly compaction to MP4.
+7. Later: offline alerts, export a range as MP4, per-camera public access.

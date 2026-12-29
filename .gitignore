@@ -1,0 +1,14 @@
+# Local secrets (camera URLs, R2 keys)
+.env
+.env.*
+!.env.example
+
+# Local capture output when using the "local" storage backend
+data/
+
+# Temp / editor files
+*.tmp
+*.swp
+.DS_Store
+node_modules/
+.wrangler/
