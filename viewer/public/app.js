@@ -319,7 +319,14 @@ function videoFrame(f) {
 
 // The grid shows small thumbnails when the frame has one; single view the full frame.
 const imageKey = (f) => (state.mode === 'grid' && f.thumb ? f.thumb : f.key);
-const loadFrame = (f) => (f.key ? loadImage(imageKey(f)) : f.video ? videoFrame(f) : Promise.resolve(null));
+function loadFrame(f) {
+  if (f.key) {
+    const k = imageKey(f);
+    // thumbnail missing or blocked -> fall back to the full frame
+    return k === f.key ? loadImage(k) : loadImage(k).then((img) => img || loadImage(f.key));
+  }
+  return f.video ? videoFrame(f) : Promise.resolve(null);
+}
 
 // Frames of the next n timeline steps for every camera in view (images only).
 function framesAhead(fromIdx, dir, n) {
