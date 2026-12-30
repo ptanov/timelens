@@ -19,6 +19,7 @@ cd "$ROOT"
 
 : "${TIMELENS_STREAMS:?TIMELENS_STREAMS is not set (see .env.example)}"
 : "${GRAB_TIMEOUT:=60}"
+: "${THUMB_WIDTH:=640}"   # grid thumbnails; frames this narrow or smaller get none
 
 require_tools curl jq ffmpeg ffprobe sha256sum od timeout
 storage_init
@@ -184,12 +185,19 @@ _capture_steps() {
   w=${size%x*}; h=${size#*x}
   luma=$(image_luma "$frame") || { outcome=error; detail="luma failed"; return 1; }
 
-  # 5. upload frame, then manifest
+  # 5. upload frame (+ small thumbnail for the viewer's grid; optional), then manifest
   storage_put "$frame" "$frame_key" image/jpeg "$CACHE_IMMUTABLE" ||
     { outcome=error; detail="upload failed"; return 1; }
-  jq --arg t "$RUN_TS" --arg key "$frame_key" --arg sha "$sha" \
+  local thumb_key=""
+  if (( w > THUMB_WIDTH )) &&
+     ffmpeg -nostdin -v error -i "$frame" -vf "scale=${THUMB_WIDTH}:-2:flags=lanczos" -q:v 5 -y "$dir/thumb.jpg" 2>/dev/null &&
+     storage_put "$dir/thumb.jpg" "thumbs/$id/$RUN_PATH.jpg" image/jpeg "$CACHE_IMMUTABLE"; then
+    thumb_key="thumbs/$id/$RUN_PATH.jpg"
+  fi
+  jq --arg t "$RUN_TS" --arg key "$frame_key" --arg sha "$sha" --arg thumb "$thumb_key" \
      --argjson w "$w" --argjson h "$h" --argjson luma "$luma" \
-     '.frames += [{t: $t, key: $key, sha256: $sha, w: $w, h: $h, luma: $luma}]' \
+     '.frames += [{t: $t, key: $key, sha256: $sha, w: $w, h: $h, luma: $luma}
+                  + (if $thumb != "" then {thumb: $thumb} else {} end)]' \
      "$manifest" >"$manifest.new" && mv "$manifest.new" "$manifest"
   storage_put "$manifest" "$manifest_key" application/json "$CACHE_NONE" ||
     { outcome=error; detail="manifest upload failed"; return 1; }

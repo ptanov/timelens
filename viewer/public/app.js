@@ -24,6 +24,8 @@ const IS_TOUCH = matchMedia('(pointer: coarse)').matches || /[?&]touch\b/.test(l
 const PRELOAD_AHEAD = IS_TOUCH ? 10 : 24;
 const PRELOAD_CONCURRENCY = 6;
 const CACHE_LIMIT = IS_TOUCH ? 24 : 160;
+// Playback waits (instead of stuttering) until this many frames ahead are loaded.
+const BUFFER_FRAMES = IS_TOUCH ? 6 : 12;
 const GRID_STALE_MS = 15 * 60e3;
 const MAX_ZOOM = 24;
 
@@ -149,7 +151,7 @@ async function loadDayFrames(cam, day) {
     for (const f of (m && m.frames) || []) {
       const t = Date.parse(f.t);
       if (localDay(t) !== day) continue;
-      if (f.key) frames.push({ t, key: f.key, w: f.w, h: f.h });
+      if (f.key) frames.push({ t, key: f.key, thumb: f.thumb || null, w: f.w, h: f.h });
       else if (video && f.vi != null) frames.push({ t, key: null, video, vi: f.vi, w: f.w, h: f.h });
     }
   }
@@ -231,18 +233,21 @@ function loadImage(key) {
     const start = () => {
       inflight++;
       img.onload = () => {
-        (img.decode ? img.decode() : Promise.resolve()).catch(() => {}).finally(() => { inflight--; pump(); resolve(img); });
+        (img.decode ? img.decode() : Promise.resolve()).catch(() => {}).finally(() => { entry.done = true; inflight--; pump(); resolve(img); });
       };
-      img.onerror = () => { inflight--; pump(); cache.delete(key); resolve(null); };
+      img.onerror = () => { entry.done = true; inflight--; pump(); cache.delete(key); resolve(null); };
       img.src = MEDIA + key;
     };
     queue.push(start);
     pump();
   });
   cache.set(key, entry);
-  while (cache.size > CACHE_LIMIT) cache.delete(cache.keys().next().value);
+  while (cache.size > cacheLimit()) cache.delete(cache.keys().next().value);
   return entry.ready;
 }
+// Enough for the read-ahead of every camera in view (grid thumbnails are small).
+const cacheLimit = () => Math.max(CACHE_LIMIT, camsInView().length * (PRELOAD_AHEAD + BUFFER_FRAMES + 4));
+
 function pump() {
   while (inflight < PRELOAD_CONCURRENCY && queue.length) queue.shift()();
 }
@@ -312,7 +317,24 @@ function videoFrame(f) {
   return e.chain;
 }
 
-const loadFrame = (f) => (f.key ? loadImage(f.key) : f.video ? videoFrame(f) : Promise.resolve(null));
+// The grid shows small thumbnails when the frame has one; single view the full frame.
+const imageKey = (f) => (state.mode === 'grid' && f.thumb ? f.thumb : f.key);
+const loadFrame = (f) => (f.key ? loadImage(imageKey(f)) : f.video ? videoFrame(f) : Promise.resolve(null));
+
+// Frames of the next n timeline steps for every camera in view (images only).
+function framesAhead(fromIdx, dir, n) {
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    const j = fromIdx + i * dir;
+    if (j < 0 || j >= state.times.length) break;
+    for (const cam of camsInView()) {
+      const f = frameAt(cam, state.times[j]);
+      if (f && f.key) out.push(imageKey(f));
+    }
+  }
+  return out;
+}
+const isLoaded = (key) => { const e = cache.get(key); return !!(e && e.done); };
 
 function preload(fromIdx, dir) {
   const step = dir < 0 ? -1 : 1;
@@ -321,7 +343,7 @@ function preload(fromIdx, dir) {
     if (j < 0 || j >= state.times.length) break;
     for (const cam of camsInView()) {
       const f = frameAt(cam, state.times[j]);
-      if (f && f.key && !cache.has(f.key)) loadImage(f.key);
+      if (f && f.key && !cache.has(imageKey(f))) loadImage(imageKey(f));
     }
   }
 }
@@ -678,6 +700,7 @@ new ResizeObserver(drawTimeline).observe(el.timeline);
 // ---------------------------------------------------------------- playback
 
 let timer = null;
+let tickToken = 0;   // a new play/pause makes a waiting tick obsolete
 function play(dir) {
   setLive(false);
   if (state.dir === dir) { pause(); return; }
@@ -685,21 +708,31 @@ function play(dir) {
   if (dir > 0 && state.idx >= n - 1) state.idx = 0;
   if (dir < 0 && state.idx <= 0) state.idx = n - 1;
   state.dir = dir;
+  tickToken++;
   updateButtons();
   tick();
 }
 function pause() {
   state.dir = 0;
+  tickToken++;
   clearTimeout(timer);
   updateButtons();
 }
 async function tick() {
   if (!state.dir) return;
+  const token = tickToken;
   const started = performance.now();
   const next = state.idx + state.dir;
   if (next < 0 || next >= state.times.length) { pause(); return; }
+  if (!framesAhead(next, state.dir, 1).every(isLoaded)) {
+    // Network is behind: wait until a few frames ahead are there, then go on.
+    const dir = state.dir;
+    el.counter.textContent = 'buffering\u2026';
+    await Promise.all(framesAhead(next, dir, BUFFER_FRAMES).map(loadImage));
+    if (token !== tickToken) return;
+  }
   await show(next);
-  if (!state.dir) return;
+  if (!state.dir || token !== tickToken) return;
   const wait = Math.max(0, 1000 / state.fps - (performance.now() - started));
   timer = setTimeout(tick, wait);
 }
@@ -912,6 +945,7 @@ const SHORTCUTS = [
     [['1', '\u2026', '9'], 'Camera by number'],
     [[',', '.'], 'Previous / next day'],
     [['G'], 'Toggle grid / single camera'],
+    [['Esc'], 'Back to the grid'],
     [['M', 'Shift M'], 'Next / previous group (mountain)'],
   ]],
   ['View', [
@@ -991,6 +1025,10 @@ document.addEventListener('keydown', (e) => {
     case ',': case '<': changeDay(-1); break;
     case '.': case '>': changeDay(1); break;
     case 'g': setMode(state.mode === 'grid' ? 'single' : 'grid'); break;
+    case 'Escape':
+      if (document.fullscreenElement || state.mode !== 'single') return;
+      setMode('grid');
+      break;
     case '+': case '=': zoomAt(r.width / 2, r.height / 2, 1.25); break;
     case '-': case '_': zoomAt(r.width / 2, r.height / 2, 0.8); break;
     case '0': resetZoom(); break;

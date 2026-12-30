@@ -91,12 +91,13 @@ compact_day() {  # <cam> <day>; returns 0 done/skipped, 1 failed
      --arg key "$video_key" --arg codec "$VIDEO_CODEC" --argjson fps "$VIDEO_FPS" \
      --argjson w "$(( w / 2 * 2 ))" --argjson h "$(( h / 2 * 2 ))" '
     .frames |= ([.[] | select(.key as $k | $present | index($k))]
-                | to_entries | map(.value + {vi: .key} | del(.key)))
+                | to_entries | map(.value + {vi: .key} | del(.key, .thumb)))
     | .video = {key: $key, codec: $codec, fps: $fps, w: $w, h: $h}
   ' "$manifest" >"$manifest.new"
   storage_put "$manifest.new" "$manifest_key" application/json "$CACHE_NONE" ||
     { log "$cam $day: manifest upload failed"; return 1; }
   storage_delete_prefix "$frames_prefix" || log "$cam $day: warning: could not delete frames"
+  storage_delete_prefix "thumbs/$cam/${ymd}/" || log "$cam $day: warning: could not delete thumbnails"
 
   local before after
   before=$(du -cb "$dir/frames" | tail -1 | cut -f1)
