@@ -44,9 +44,9 @@ Defined in `TIMELENS_STREAMS` (JSON array of `{id, label, group?, type, url, ref
 
 ```
 frames/<cam>/YYYY/MM/DD/HHMMSS.jpg      full-resolution frames (last ~14 days)
-manifests/<cam>/YYYY-MM-DD.json         [{t, key, sha256, w, h, luma}] per day
-videos/<cam>/YYYY/MM/DD.mp4             compacted older days
-videos/<cam>/YYYY/MM/DD.json            frame index -> timestamp for the video
+manifests/<cam>/YYYY-MM-DD.json         [{t, key, sha256, w, h, luma}] per day;
+                                        after compaction {video, frames: [{t, vi, ...}]}
+videos/<cam>/YYYY/MM/DD.mp4             compacted older days (one frame per capture)
 status/<cam>.json                       last success, last error, offline since
 index.json                              cameras (id, label) + available days
 ```
@@ -77,11 +77,18 @@ Per camera, in parallel:
 For every day older than ~14 days and every camera:
 
 1. Download the day's frames.
-2. Encode one H.264 MP4 at original resolution (plays in every browser).
-3. Write the frame -> timestamp index, verify frame count.
-4. Delete the individual frames.
+2. Encode one MP4 at the frames' resolution, one video frame per capture.
+   Default codec AV1 (`VIDEO_CODEC=av1`, CRF 24): measured at 9-27% of the
+   JPEG size with little visible loss. AV1 plays in current Chrome, Edge and
+   Firefox; Safari only with AV1 hardware (iPhone 15 Pro+, Apple M3+).
+   `VIDEO_CODEC=h264` plays everywhere at roughly twice the size.
+3. Verify the frame count, upload the video, then rewrite the manifest: each
+   frame gets its index in the video (`vi`) instead of a JPEG `key`.
+4. Only then delete the day's frames.
 
-This keeps a year of data within the 10 GB R2 free tier.
+Idempotent: compacted days are skipped, failed days are retried next run.
+The workflow runs daily; `KEEP_FRAMES_DAYS` and `VIDEO_CODEC` can be set as
+repository variables.
 
 ## Viewer (`viewer/public/`, plain HTML/JS/CSS, no build step)
 
@@ -122,5 +129,6 @@ This keeps a year of data within the 10 GB R2 free tier.
 4. Cloud setup (GitHub repo, R2 bucket + token, Pages project, CNAME,
    access keys), `s3` backend, capture workflow.
 5. Viewer v2: full timeline, grid, zoom/pan, live mode.
-6. Nightly compaction to MP4.
-7. Later: offline alerts, export a range as MP4, per-camera public access.
+6. Nightly compaction to MP4. (done)
+7. Camera groups (mountains), Kopitoto cameras, export of a period. (done)
+8. Later: offline alerts, per-camera public access.

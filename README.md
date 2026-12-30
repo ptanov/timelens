@@ -18,8 +18,11 @@ Design and roadmap: [docs/PLAN.md](docs/PLAN.md).
 
 ```
 .github/workflows/capture.yml     scripts/capture.sh -> R2 (started by cron/ every 10 min)
+.github/workflows/compact.yml     daily: days older than 14 days -> one video per camera
 .github/workflows/keepalive.yml   monthly: keeps the schedule from being auto-disabled
 scripts/capture.sh                grab -> validate -> dedup -> upload -> manifest/status/index
+scripts/compact.sh                frames of old days -> MP4 (AV1), then deletes the frames
+scripts/export.sh                 download a period for offline use (external disk backup)
 scripts/lib/                      shared helpers, storage backends (local | s3)
 scripts/dev-server.py             local viewer server (viewer/public + ./data at /media/)
 viewer/public/                    the viewer (index.html, app.js, style.css)
@@ -263,8 +266,9 @@ camera list.
 
 - R2: 10 GB storage free, then about US$0.015 per GB-month; no egress fees.
   Five cameras at full resolution are roughly 40 MB/day on a foggy day, more
-  on clear days. Compaction of older days into video is planned
-  (see docs/PLAN.md).
+  on clear days; the four Kopitoto cameras (2560x1440) add ~300 MB/day.
+  The daily Compact workflow turns days older than 14 days into AV1 videos
+  at roughly 10-30% of the size (see docs/PLAN.md).
 - Pages Functions: 100,000 requests/day free (every frame view is one request).
 - GitHub Actions: free for public repositories. Scheduled workflows are
   best effort (frequent crons run only a few times a day), hence the

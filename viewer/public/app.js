@@ -2,9 +2,13 @@
  *
  * Data (all relative to MEDIA):
  *   index.json                       {cameras: [{id, label, group?}], days: {cam: [UTC days]}}
- *   manifests/<cam>/<UTC day>.json   {frames: [{t, key, w, h, ...}]}
+ *   manifests/<cam>/<UTC day>.json   {frames: [{t, key, w, h, ...}]}, or for days
+ *                                    compacted into a video: {video: {key, fps},
+ *                                    frames: [{t, vi (frame index in the video), ...}]}
  *   status/<cam>.json                {offline_since, last_success, ...}
- *   frames/...                       JPEG files
+ *   frames/..., videos/...           JPEG files, daily MP4 videos
+ * Opened from disk (an export, file://), JSON comes from <path>.js files instead
+ * (TIMELENS_JSONP), because browsers do not allow fetch() there.
  * Days in the UI are local days in Europe/Sofia; a local day spans two UTC days.
  */
 'use strict';
@@ -83,7 +87,22 @@ const state = {
   status: new Map(),
 };
 
+const OFFLINE = location.protocol === 'file:';
+const jsonp = new Map();
+window.TIMELENS_JSONP = (path, data) => jsonp.set(path, data);
+function getJSONP(path) {
+  if (jsonp.has(path)) return Promise.resolve(jsonp.get(path));
+  return new Promise((resolve) => {
+    const s = document.createElement('script');
+    s.src = MEDIA + path + '.js';
+    s.onload = () => { s.remove(); resolve(jsonp.get(path) ?? null); };
+    s.onerror = () => { s.remove(); resolve(null); };
+    document.head.append(s);
+  });
+}
+
 async function getJSON(path) {
+  if (OFFLINE) return getJSONP(path);
   const res = await fetch(MEDIA + path, { cache: 'no-cache' });
   if (res.status === 404) return null;
   if (!res.ok) throw new Error(`${path}: HTTP ${res.status}`);
@@ -126,9 +145,12 @@ async function loadDayFrames(cam, day) {
     getJSON(`manifests/${cam}/${d}.json`).catch((e) => { console.warn(e); return null; })));
   const frames = [];
   for (const m of lists) {
+    const video = m && m.video;
     for (const f of (m && m.frames) || []) {
       const t = Date.parse(f.t);
-      if (localDay(t) === day) frames.push({ t, key: f.key, w: f.w, h: f.h });
+      if (localDay(t) !== day) continue;
+      if (f.key) frames.push({ t, key: f.key, w: f.w, h: f.h });
+      else if (video && f.vi != null) frames.push({ t, key: null, video, vi: f.vi, w: f.w, h: f.h });
     }
   }
   frames.sort((a, b) => a.t - b.t);
@@ -225,6 +247,73 @@ function pump() {
   while (inflight < PRELOAD_CONCURRENCY && queue.length) queue.shift()();
 }
 
+// ---------------------------------------------------------------- archived days (video)
+// A compacted day is one MP4 per camera; a frame is shown by seeking a hidden
+// <video> to it and copying the picture to a canvas (which then stands in for
+// an <img>). Requests for one video are served in order; a newer request makes
+// older, not yet started ones obsolete.
+
+const VIDEO_LIMIT = 12;
+const videos = new Map();   // video key -> {el, canvas, fps, ready, chain, token}
+const CODEC_TYPES = { av1: 'video/mp4; codecs="av01.0.08M.08"', h264: 'video/mp4; codecs="avc1.640033"' };
+let videoWarned = false;
+
+function videoWarn(v) {
+  if (videoWarned) return;
+  videoWarned = true;
+  flash(`This browser cannot play the archived ${(v.codec || 'video').toUpperCase()} video`, 4000);
+}
+
+function videoFor(v) {
+  let e = videos.get(v.key);
+  if (e) { videos.delete(v.key); videos.set(v.key, e); return e; }
+  if (v.codec && CODEC_TYPES[v.codec] && !document.createElement('video').canPlayType(CODEC_TYPES[v.codec])) videoWarn(v);
+  const el = document.createElement('video');
+  el.muted = true; el.playsInline = true; el.preload = 'auto';
+  e = { el, canvas: document.createElement('canvas'), fps: v.fps || 10, chain: Promise.resolve(null), token: 0 };
+  e.ready = new Promise((resolve) => {
+    el.addEventListener('loadeddata', () => resolve(true), { once: true });
+    el.addEventListener('error', () => { videoWarn(v); resolve(false); }, { once: true });
+  });
+  el.src = MEDIA + v.key;
+  videos.set(v.key, e);
+  while (videos.size > VIDEO_LIMIT) {
+    const [k, old] = videos.entries().next().value;
+    old.el.removeAttribute('src'); old.el.load();
+    videos.delete(k);
+  }
+  return e;
+}
+
+function seekTo(el, time) {
+  return new Promise((resolve) => {
+    const done = () => { clearTimeout(timeout); el.removeEventListener('seeked', done); resolve(); };
+    const timeout = setTimeout(done, 5000);
+    el.addEventListener('seeked', done);
+    el.currentTime = time;
+  });
+}
+
+function videoFrame(f) {
+  const e = videoFor(f.video);
+  const token = ++e.token;
+  e.chain = e.chain.then(async () => {
+    if (token !== e.token || !(await e.ready)) return null;
+    const time = (f.vi + 0.5) / e.fps;
+    if (e.shown !== f.vi) await seekTo(e.el, time);
+    if (token !== e.token) return null;
+    const w = e.el.videoWidth, h = e.el.videoHeight;
+    if (e.canvas.width !== w || e.canvas.height !== h) { e.canvas.width = w; e.canvas.height = h; }
+    e.canvas.getContext('2d').drawImage(e.el, 0, 0);
+    e.canvas.naturalWidth = w; e.canvas.naturalHeight = h;   // same API as an <img>
+    e.shown = f.vi;
+    return e.canvas;
+  }).catch(() => null);
+  return e.chain;
+}
+
+const loadFrame = (f) => (f.key ? loadImage(f.key) : f.video ? videoFrame(f) : Promise.resolve(null));
+
 function preload(fromIdx, dir) {
   const step = dir < 0 ? -1 : 1;
   for (let i = 1; i <= PRELOAD_AHEAD; i++) {
@@ -232,7 +321,7 @@ function preload(fromIdx, dir) {
     if (j < 0 || j >= state.times.length) break;
     for (const cam of camsInView()) {
       const f = frameAt(cam, state.times[j]);
-      if (f && !cache.has(f.key)) loadImage(f.key);
+      if (f && f.key && !cache.has(f.key)) loadImage(f.key);
     }
   }
 }
@@ -424,7 +513,7 @@ function buildGrid() {
     const tile = document.createElement('div');
     tile.className = 'tile';
     tile.dataset.cam = c.id;
-    tile.innerHTML = '<img alt=""><span class="label"></span><span class="age"></span>';
+    tile.innerHTML = '<img alt=""><canvas hidden></canvas><span class="label"></span><span class="age"></span>';
     tile.querySelector('.label').textContent = showGroup ? `${groupOf(c)} \u00b7 ${c.label}` : c.label;
     tile.querySelector('img').alt = c.label;
     tile.title = 'Open this camera';
@@ -453,7 +542,7 @@ async function show(idx) {
 
   if (state.mode === 'single') {
     const f = frameAt(state.cam, t);
-    const img = f && await loadImage(f.key);
+    const img = f && await loadFrame(f);
     if (token !== showToken) return;
     if (img) {
       const size = `${img.naturalWidth}x${img.naturalHeight}`;
@@ -469,15 +558,23 @@ async function show(idx) {
     const tiles = [...el.grid.children];
     const imgs = await Promise.all(tiles.map((tile) => {
       const f = frameAt(tile.dataset.cam, t);
-      return f ? loadImage(f.key).then((img) => ({ f, img })) : null;
+      return f ? loadFrame(f).then((img) => ({ f, img })) : null;
     }));
     if (token !== showToken) return;
     tiles.forEach((tile, i) => {
       const r = imgs[i];
       const img = tile.querySelector('img');
+      const cv = tile.querySelector('canvas');
       const age = tile.querySelector('.age');
+      const fromVideo = r && r.img instanceof HTMLCanvasElement;
+      cv.hidden = !fromVideo;
+      img.hidden = fromVideo;
+      if (fromVideo) {
+        if (cv.width !== r.img.width || cv.height !== r.img.height) { cv.width = r.img.width; cv.height = r.img.height; }
+        cv.getContext('2d').drawImage(r.img, 0, 0);
+      }
       if (r && r.img) {
-        if (img.getAttribute('src') !== r.img.src) img.src = r.img.src;
+        if (!fromVideo && img.getAttribute('src') !== r.img.src) img.src = r.img.src;
         age.textContent = Math.abs(r.f.t - t) > GRID_STALE_MS ? fmtHM.format(r.f.t) : '';
       } else {
         img.removeAttribute('src');
@@ -792,11 +889,11 @@ function toggleFullscreen() {
 }
 
 let flashTimer = null;
-function flash(text) {
+function flash(text, ms = 900) {
   el.flash.textContent = text;
   el.flash.hidden = false;
   clearTimeout(flashTimer);
-  flashTimer = setTimeout(() => { el.flash.hidden = true; }, 900);
+  flashTimer = setTimeout(() => { el.flash.hidden = true; }, ms);
 }
 
 const SHORTCUTS = [

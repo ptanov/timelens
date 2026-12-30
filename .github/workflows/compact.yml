@@ -1,0 +1,46 @@
+name: Compact
+
+on:
+  # Once a day. GitHub's cron may run late or skip; a missed day is simply
+  # picked up by the next run (every day older than KEEP_FRAMES_DAYS is done).
+  schedule:
+    - cron: "37 2 * * *"
+  workflow_dispatch:
+    inputs:
+      max_days:
+        description: "Camera-days to compact in this run"
+        default: "30"
+
+concurrency:
+  group: compact
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  compact:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install ffmpeg (with the AV1 encoder)
+        run: |
+          if ! ffmpeg -hide_banner -encoders 2>/dev/null | grep -q libsvtav1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq --no-install-recommends ffmpeg >/dev/null
+          fi
+          ffmpeg -version | head -1
+
+      - name: Compact old days into videos
+        env:
+          STORAGE_BACKEND: s3
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ vars.R2_BUCKET || 'timelens' }}
+          KEEP_FRAMES_DAYS: ${{ vars.KEEP_FRAMES_DAYS || '14' }}
+          VIDEO_CODEC: ${{ vars.VIDEO_CODEC || 'av1' }}
+          COMPACT_MAX_DAYS: ${{ inputs.max_days || '30' }}
+        run: ./scripts/compact.sh

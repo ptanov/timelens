@@ -72,3 +72,27 @@ storage_put() {
 CACHE_IMMUTABLE="public, max-age=31536000, immutable"
 # shellcheck disable=SC2034
 CACHE_NONE="no-cache"
+
+# storage_delete_prefix <prefix/>  - delete every object under a prefix
+storage_delete_prefix() {
+  local prefix="$1"
+  [[ "$prefix" == */ && "$prefix" != / ]] || { log "refusing to delete prefix '$prefix'"; return 2; }
+  case "${STORAGE_BACKEND:-local}" in
+    local) rm -rf "${LOCAL_DIR:?}/$prefix" ;;
+    s3) aws s3 rm --endpoint-url "$S3_ENDPOINT" --recursive --only-show-errors "s3://$R2_BUCKET/$prefix" ;;
+  esac
+}
+
+# storage_sync_down <prefix/> <dest-dir>  - copy every object under a prefix
+# into dest-dir, skipping files that are already there (resumable)
+storage_sync_down() {
+  local prefix="$1" dest="$2"
+  mkdir -p "$dest"
+  case "${STORAGE_BACKEND:-local}" in
+    local)
+      [[ -d "$LOCAL_DIR/$prefix" ]] || return 0
+      cp -r --update=none "$LOCAL_DIR/$prefix." "$dest/"
+      ;;
+    s3) aws s3 sync --endpoint-url "$S3_ENDPOINT" --only-show-errors --size-only "s3://$R2_BUCKET/$prefix" "$dest" ;;
+  esac
+}
