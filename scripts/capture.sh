@@ -23,8 +23,8 @@ cd "$ROOT"
 require_tools curl jq ffmpeg ffprobe sha256sum od timeout
 storage_init
 
-jq -e 'type == "array" and length > 0 and all(.[]; .id and .type and .url)' \
-  <<<"$TIMELENS_STREAMS" >/dev/null || die "TIMELENS_STREAMS must be a JSON array of {id, type, url}"
+jq -e 'type == "array" and length > 0 and all(.[]; .id and .type and .url and (.type != "json" or .image))' \
+  <<<"$TIMELENS_STREAMS" >/dev/null || die "TIMELENS_STREAMS must be a JSON array of {id, type, url} (type json also needs image)"
 
 # One timestamp for the whole run, so frames of all cameras line up in time.
 RUN_EPOCH=$(date -u +%s)
@@ -43,6 +43,17 @@ grab_jpeg() {  # <url> <referer> <out>
               --retry 2 --retry-delay 3 -A "$USER_AGENT" -o "$out")
   [[ -n "$ref" ]] && args+=(-e "$ref")
   curl "${args[@]}" "$url"
+}
+
+# JSON source: fetch a JSON document, take the image URL from it with a jq
+# expression (the camera's "image" field), then download that image.
+grab_json() {  # <url> <referer> <jq-expr> <out>
+  local url="$1" ref="$2" expr="$3" out="$4" doc img
+  doc=$(curl --fail --silent --show-error --location --max-time 30 --retry 2 --retry-delay 3 \
+          -A "$USER_AGENT" ${ref:+-e "$ref"} "$url") || return 1
+  img=$(jq -r "$expr | select(type == \"string\")" <<<"$doc" 2>/dev/null | head -n1)
+  [[ "$img" =~ ^https?:// ]] || { echo "no image URL in JSON" >&2; return 1; }
+  grab_jpeg "$img" "$ref" "$out"
 }
 
 grab_hls() {  # <url> <referer> <out>
@@ -75,11 +86,14 @@ image_luma() {  # <file> -> average luma 0..255 (on a 32x32 grayscale thumbnail)
 # Writes "<outcome>\t<detail>" to $WORK/<id>/result.
 # outcome: stored | duplicate | error
 capture_one() {
-  local cam="$1" id type url ref
+  local cam="$1" id type url ref image_expr max_width quality
   id=$(jq -r '.id' <<<"$cam")
   type=$(jq -r '.type' <<<"$cam")
   url=$(jq -r '.url' <<<"$cam")
   ref=$(jq -r '.referer // empty' <<<"$cam")
+  image_expr=$(jq -r '.image // empty' <<<"$cam")
+  max_width=$(jq -r '.max_width // empty' <<<"$cam")
+  quality=$(jq -r '.quality // 4' <<<"$cam")
 
   local dir="$WORK/$id"
   mkdir -p "$dir"
@@ -122,6 +136,7 @@ _capture_steps() {
   case "$type" in
     jpeg) grab_jpeg "$url" "$ref" "$frame" 2>"$dir/grab.err" ;;
     hls)  grab_hls  "$url" "$ref" "$frame" 2>"$dir/grab.err" ;;
+    json) grab_json "$url" "$ref" "$image_expr" "$frame" 2>"$dir/grab.err" ;;
     *)    false ;;
   esac || {
     outcome=error
@@ -129,6 +144,21 @@ _capture_steps() {
     return 1
   }
   is_jpeg "$frame" || { outcome=error; detail="not a valid JPEG"; return 1; }
+
+  # 1b. optional downscale (cameras with "max_width"): smaller frames, same look.
+  #     Deterministic, so identical source frames still dedup below.
+  if [[ -n "$max_width" ]]; then
+    local src_w
+    src_w=$(image_size "$frame") || { outcome=error; detail="ffprobe failed"; return 1; }
+    src_w=${src_w%x*}
+    if (( src_w > max_width )); then
+      if ! ffmpeg -nostdin -v error -i "$frame" -vf "scale=${max_width}:-2:flags=lanczos" \
+             -q:v "$quality" -y "$dir/scaled.jpg" 2>"$dir/scale.err"; then
+        outcome=error; detail="downscale failed: $(head -c 200 "$dir/scale.err")"; return 1
+      fi
+      mv "$dir/scaled.jpg" "$frame"
+    fi
+  fi
 
   # 2. dedup against the last stored frame
   sha=$(sha256sum "$frame" | awk '{print $1}')
@@ -206,7 +236,7 @@ else
   (( rc == 1 )) && echo '{"cameras": [], "days": {}}' >"$index"
   stored_json=$(printf '%s\n' "${stored_ids[@]+"${stored_ids[@]}"}" | jq -R 'select(length > 0)' | jq -s .)
   jq -S --argjson streams "$TIMELENS_STREAMS" --argjson stored "$stored_json" --arg day "$RUN_DAY" '
-    .cameras = [$streams[] | {id, label: (.label // .id)}]
+    .cameras = [$streams[] | {id, label: (.label // .id)} + (if .group then {group} else {} end)]
     | reduce $stored[] as $id (.; .days[$id] = ((.days[$id] // []) + [$day] | unique))
   ' "$index" >"$index.new"
   if ! cmp -s <(jq -S . "$index") "$index.new" || (( rc == 1 )); then

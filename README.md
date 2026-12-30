@@ -235,8 +235,15 @@ change what runs, edit `JOBS`.
 Edit the JSON in the `TIMELENS_STREAMS` secret (and in your `.env`). Each entry:
 
 ```json
-{"id": "camera-id", "label": "Shown in viewer", "type": "jpeg|hls", "url": "...", "referer": "optional"}
+{"id": "camera-id", "label": "Shown in viewer", "group": "Vitosha", "type": "jpeg|hls|json", "url": "...", "referer": "optional"}
 ```
+
+- `group` (optional) groups cameras in the viewer, e.g. by mountain.
+- `type: json` reads a JSON document and takes the image URL from it with the
+  jq expression in `image`, e.g. `".cameras[] | select(.id == 7) | .image"`.
+- `max_width` / `quality` (optional) downscale large frames before storing,
+  e.g. `"max_width": 2560, "quality": 6` turns a 4K frame of ~1.5 MB into
+  ~0.5 MB with little visible loss. See `.env.example`.
 
 `id` must be lowercase letters, digits and `-` (it is used in storage paths).
 Removing a camera keeps its archived frames; it just disappears from the

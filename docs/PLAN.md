@@ -27,11 +27,15 @@ GitHub (public repo, code only)            Cloudflare (one account)
 
 ## Cameras
 
-Defined in `TIMELENS_STREAMS` (JSON array of `{id, label, type, url, referer?}`).
+Defined in `TIMELENS_STREAMS` (JSON array of `{id, label, group?, type, url, referer?}`).
 
 - `type: jpeg` - direct snapshot URL, downloaded with `curl`, stored as-is.
 - `type: hls`  - `.m3u8` stream, one frame grabbed with `ffmpeg`, stored as
   JPEG at full resolution (no scaling).
+- `type: json` - a JSON document that holds the current image URL (selected
+  with the jq expression in `image`), then downloaded like `jpeg`.
+- Optional `max_width` + `quality` downscale very large frames (e.g. 4K ->
+  2560x1440 at JPEG q6: ~37% of the size, hard to tell apart).
 - Optional `referer` is sent as an HTTP header (only with the owner's consent).
 - A camera that is down is skipped and recorded in its status; it is picked up
   again automatically when it comes back.
