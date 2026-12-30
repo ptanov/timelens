@@ -121,9 +121,14 @@ Optional: put the three values into your local `.env` (`R2_ACCOUNT_ID`,
 
 ### 4. Cloudflare Pages (the viewer)
 
-1. Cloudflare -> **Workers & Pages** -> **Create** -> **Pages** tab ->
+1. Cloudflare -> **Workers & Pages** -> **Create application**. The first
+   screen creates a *Worker*, which is the wrong product here: Workers custom
+   domains need the zone on Cloudflare, and the build fails with
+   `npx wrangler deploy ... Missing entry-point`. Instead click the small
+   **Looking to deploy Pages? Get started** link at the bottom ->
    **Import an existing Git repository** -> connect GitHub, select
-   `timelens`.
+   `timelens`. A correct Pages project has no "Deploy command" field and
+   its address ends in `.pages.dev`.
 2. Build settings:
 
    | Setting | Value |
