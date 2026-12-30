@@ -252,6 +252,27 @@ Edit the JSON in the `TIMELENS_STREAMS` secret (and in your `.env`). Each entry:
 Removing a camera keeps its archived frames; it just disappears from the
 camera list.
 
+## Export a period (offline backup)
+
+`scripts/export.sh` copies a period from R2 into a folder, e.g. on an external
+disk. The folder contains the viewer too: double-click `index.html` and it
+works offline, with the same grid, timeline and zoom.
+
+```bash
+# on your machine: needs aws, jq (+ ffmpeg for --video)
+STORAGE_BACKEND=s3 R2_ACCOUNT_ID=... R2_ACCESS_KEY_ID=... R2_SECRET_ACCESS_KEY=... \
+  ./scripts/export.sh --from 2026-01-01 --to 2026-12-31 --out /media/hdd/timelens-2026 --video
+```
+
+- Days are UTC days, both ends included. `--cameras a,b` limits the cameras.
+- `--video` also renders a daily H.264 MP4 for days that are still frames
+  (compacted days are already a video and are copied as they are).
+- Run the same command again to resume or to update an existing export; files
+  already there are not downloaded again.
+- Use a separate **read-only** R2 token for exports (R2 -> Manage API tokens ->
+  "Object Read only", bucket `timelens`), so a backup machine can never
+  change or delete the archive.
+
 ## Local development
 
 ```bash
