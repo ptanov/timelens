@@ -2,7 +2,9 @@ name: Capture
 
 on:
   schedule:
-    - cron: "*/10 * * * *"   # GitHub may delay or skip scheduled runs under load
+    # Every 10 min, offset from :00 (the busiest minute for GitHub cron).
+    # GitHub may delay or skip scheduled runs under load.
+    - cron: "3-59/10 * * * *"
   workflow_dispatch:
 
 # One run at a time: runs update the same manifests.
