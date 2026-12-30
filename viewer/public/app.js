@@ -1,7 +1,7 @@
 /* TimeLens viewer: timelapse playback of stored webcam frames.
  *
  * Data (all relative to MEDIA):
- *   index.json                       {cameras: [{id, label}], days: {cam: [UTC days]}}
+ *   index.json                       {cameras: [{id, label, group?}], days: {cam: [UTC days]}}
  *   manifests/<cam>/<UTC day>.json   {frames: [{t, key, w, h, ...}]}
  *   status/<cam>.json                {offline_since, last_success, ...}
  *   frames/...                       JPEG files
@@ -25,7 +25,7 @@ const MAX_ZOOM = 24;
 
 const $ = (id) => document.getElementById(id);
 const el = {
-  camera: $('camera'), day: $('day'), status: $('status'),
+  camera: $('camera'), group: $('group'), day: $('day'), status: $('status'),
   modeSingle: $('modeSingle'), modeGrid: $('modeGrid'),
   single: $('single'), grid: $('grid'), viewport: $('viewport'),
   empty: $('empty'), zoomHud: $('zoomHud'),
@@ -71,6 +71,7 @@ function localMidnight(day) {  // epoch ms of 00:00 Sofia time on local day
 const state = {
   index: { cameras: [], days: {} },
   mode: 'grid',
+  group: '',             // '' = all groups
   cam: null,
   day: null,
   frames: new Map(),     // cam -> [{t, key, w, h}] for the selected local day
@@ -90,6 +91,21 @@ async function getJSON(path) {
 }
 
 const cameraLabel = (id) => (state.index.cameras.find((c) => c.id === id) || { label: id }).label;
+const OTHER_GROUP = 'Other';
+const groupOf = (c) => c.group || OTHER_GROUP;
+
+// Groups in order of first appearance; empty when no camera has a group.
+function groups() {
+  if (!state.index.cameras.some((c) => c.group)) return [];
+  return [...new Set(state.index.cameras.map(groupOf))];
+}
+
+// Cameras of the selected group (all when none), ordered by group.
+function visibleCameras() {
+  const gs = groups();
+  const cams = state.index.cameras.filter((c) => !state.group || groupOf(c) === state.group);
+  return gs.length ? cams.slice().sort((a, b) => gs.indexOf(groupOf(a)) - gs.indexOf(groupOf(b))) : cams;
+}
 
 function availableDays() {
   const set = new Set();
@@ -126,7 +142,7 @@ async function loadStatus(cams) {
 }
 
 function camsInView() {
-  return state.mode === 'grid' ? state.index.cameras.map((c) => c.id) : [state.cam];
+  return state.mode === 'grid' ? visibleCameras().map((c) => c.id) : [state.cam];
 }
 
 async function loadView({ keepTime = true } = {}) {
@@ -368,7 +384,7 @@ function gestureEnd(e) {
   if (zoomed || dt > SWIPE_MS) return;
   if (Math.abs(dx) > SWIPE_MIN && Math.abs(dx) > 1.5 * Math.abs(dy)) step(dx < 0 ? 1 : -1);
   else if (Math.abs(dy) > SWIPE_MIN && Math.abs(dy) > 1.5 * Math.abs(dx)) {
-    selectCamera(state.index.cameras.findIndex((c) => c.id === state.cam) + (dy < 0 ? 1 : -1));
+    selectCamera(visibleCameras().findIndex((c) => c.id === state.cam) + (dy < 0 ? 1 : -1));
   }
 }
 function onTap(e) {
@@ -403,12 +419,13 @@ new ResizeObserver(resizeCanvas).observe(el.viewport);
 function buildGrid() {
   el.grid.replaceChildren();
   if (state.mode !== 'grid') return;
-  for (const c of state.index.cameras) {
+  const showGroup = !state.group && groups().length > 1;
+  for (const c of visibleCameras()) {
     const tile = document.createElement('div');
     tile.className = 'tile';
     tile.dataset.cam = c.id;
     tile.innerHTML = '<img alt=""><span class="label"></span><span class="age"></span>';
-    tile.querySelector('.label').textContent = c.label;
+    tile.querySelector('.label').textContent = showGroup ? `${groupOf(c)} \u00b7 ${c.label}` : c.label;
     tile.querySelector('img').alt = c.label;
     tile.title = 'Open this camera';
     tile.addEventListener('click', () => { state.cam = c.id; el.camera.value = c.id; setMode('single'); });
@@ -625,10 +642,42 @@ async function refreshLive() {
 
 // ---------------------------------------------------------------- controls & state
 
+function fillGroups() {
+  const gs = groups();
+  if (!gs.includes(state.group)) state.group = '';
+  el.group.hidden = !gs.length;
+  el.group.replaceChildren(new Option('All groups', ''), ...gs.map((g) => new Option(g, g)));
+  el.group.value = state.group;
+}
 function fillCameras() {
-  el.camera.replaceChildren(...state.index.cameras.map((c) => new Option(c.label, c.id)));
-  if (!state.index.cameras.some((c) => c.id === state.cam)) state.cam = state.index.cameras[0]?.id || null;
+  const cams = visibleCameras();
+  const gs = groups();
+  if (!state.group && gs.length > 1) {
+    el.camera.replaceChildren(...gs.map((g) => {
+      const og = document.createElement('optgroup');
+      og.label = g;
+      og.append(...cams.filter((c) => groupOf(c) === g).map((c) => new Option(c.label, c.id)));
+      return og;
+    }));
+  } else {
+    el.camera.replaceChildren(...cams.map((c) => new Option(c.label, c.id)));
+  }
+  if (!cams.some((c) => c.id === state.cam)) state.cam = cams[0]?.id || null;
   el.camera.value = state.cam;
+}
+function setGroup(g) {
+  state.group = g;
+  el.group.value = g;
+  fillCameras();
+  view.img = null; view.size = '';
+  loadView();
+}
+function cycleGroup(d) {
+  const all = ['', ...groups()];
+  if (all.length < 2) return;
+  const i = (all.indexOf(state.group) + d + all.length) % all.length;
+  setGroup(all[i]);
+  flash(all[i] || 'All groups');
 }
 function fillDays() {
   const days = availableDays();
@@ -656,6 +705,7 @@ function updateHash() {
     const p = new URLSearchParams();
     p.set('mode', state.mode);
     if (state.cam) p.set('cam', state.cam);
+    if (state.group) p.set('group', state.group);
     p.set('day', state.day);
     if (state.times.length && !state.live) p.set('t', new Date(state.times[state.idx]).toISOString());
     if (state.live) p.set('live', '1');
@@ -666,12 +716,14 @@ function readHash() {
   const p = new URLSearchParams(location.hash.slice(1));
   if (p.get('mode') === 'single') state.mode = 'single';
   if (p.get('cam')) state.cam = p.get('cam');
+  if (p.get('group')) state.group = p.get('group');
   if (p.get('day')) state.day = p.get('day');
   if (p.get('t')) state.pendingT = Date.parse(p.get('t'));
   return p.get('live') === '1' || !p.get('t');
 }
 
 el.camera.addEventListener('change', () => { state.cam = el.camera.value; view.img = null; view.size = ''; loadView(); });
+el.group.addEventListener('change', () => setGroup(el.group.value));
 el.day.addEventListener('change', () => { setLive(false); state.day = el.day.value; state.times = []; loadView({ keepTime: false }); });
 el.modeSingle.addEventListener('click', () => setMode('single'));
 el.modeGrid.addEventListener('click', () => setMode('grid'));
@@ -702,7 +754,7 @@ function jumpTime(deltaMs) {
 }
 
 function selectCamera(i) {
-  const cams = state.index.cameras;
+  const cams = visibleCameras();
   if (!cams.length) return;
   const c = cams[((i % cams.length) + cams.length) % cams.length];
   state.cam = c.id;
@@ -763,6 +815,7 @@ const SHORTCUTS = [
     [['1', '\u2026', '9'], 'Camera by number'],
     [[',', '.'], 'Previous / next day'],
     [['G'], 'Toggle grid / single camera'],
+    [['M', 'Shift M'], 'Next / previous group (mountain)'],
   ]],
   ['View', [
     [['+', '\u2212'], 'Zoom in / out'],
@@ -836,7 +889,8 @@ document.addEventListener('keydown', (e) => {
     case '[': changeSpeed(-1); break;
     case ']': changeSpeed(1); break;
     case 'l': setLive(!state.live); break;
-    case 'c': selectCamera(state.index.cameras.findIndex((c) => c.id === state.cam) + (e.shiftKey ? -1 : 1)); break;
+    case 'c': selectCamera(visibleCameras().findIndex((c) => c.id === state.cam) + (e.shiftKey ? -1 : 1)); break;
+    case 'm': cycleGroup(e.shiftKey ? -1 : 1); break;
     case ',': case '<': changeDay(-1); break;
     case '.': case '>': changeDay(1); break;
     case 'g': setMode(state.mode === 'grid' ? 'single' : 'grid'); break;
@@ -867,6 +921,7 @@ document.addEventListener('keydown', (e) => {
     el.empty.textContent = 'Cannot load index: ' + e.message;
     return;
   }
+  fillGroups();
   fillCameras();
   fillDays();
   el.single.hidden = state.mode !== 'single';

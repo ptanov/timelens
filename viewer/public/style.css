@@ -214,11 +214,13 @@ kbd {
   }
   .tile { min-height: 0; }
   .tile::before { content: ""; display: block; padding-top: 56.25%; } /* 16:9 */
-  /* header: [Camera|Grid] [day] [?] on the first row, camera picker below */
+  /* header: [Camera|Grid] [day] [?] on the first row, group + camera below */
   .bar .spacer { display: none; }
   #day { flex: 1; min-width: 0; }
-  #camera { order: 10; flex: 1 1 100%; min-width: 0; }
-  .status { order: 11; }
+  #group { order: 10; flex: 1 1 45%; min-width: 0; }
+  #camera { order: 11; flex: 1 1 50%; min-width: 0; }
+  #group[hidden] + #camera { flex-basis: 100%; }
+  .status { order: 12; }
 }
 
 /* Phone in landscape: frame fills the screen, controls float over it and a
