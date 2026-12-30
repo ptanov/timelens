@@ -70,7 +70,7 @@ function localMidnight(day) {  // epoch ms of 00:00 Sofia time on local day
 
 const state = {
   index: { cameras: [], days: {} },
-  mode: 'single',
+  mode: 'grid',
   cam: null,
   day: null,
   frames: new Map(),     // cam -> [{t, key, w, h}] for the selected local day
@@ -664,7 +664,7 @@ function updateHash() {
 }
 function readHash() {
   const p = new URLSearchParams(location.hash.slice(1));
-  if (p.get('mode') === 'grid') state.mode = 'grid';
+  if (p.get('mode') === 'single') state.mode = 'single';
   if (p.get('cam')) state.cam = p.get('cam');
   if (p.get('day')) state.day = p.get('day');
   if (p.get('t')) state.pendingT = Date.parse(p.get('t'));

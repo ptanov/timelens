@@ -123,6 +123,7 @@ button[aria-pressed="true"] { background: #2a3a52; border-color: var(--accent); 
   min-height: 180px;
 }
 .tile img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; display: block; }
+.tile img:not([src]) { visibility: hidden; }
 .tile .label {
   position: absolute; left: 6px; top: 6px;
   background: #000b; padding: 2px 8px; border-radius: 4px; font-size: 12px;
