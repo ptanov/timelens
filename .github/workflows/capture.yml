@@ -1,9 +1,9 @@
 name: Capture
 
 on:
+  # Normally started every 10 min by the Cloudflare scheduler (cron/).
+  # GitHub's own cron is best effort and throttled; it stays as a fallback.
   schedule:
-    # Every 10 min, offset from :00 (the busiest minute for GitHub cron).
-    # GitHub may delay or skip scheduled runs under load.
     - cron: "3-59/10 * * * *"
   workflow_dispatch:
 

@@ -18,7 +18,7 @@ GitHub (public repo, code only)            Cloudflare (one account)
 +-----------------------------+            | Pages: viewer + /media/* Function    |
                                            | Access: secret-key links             |
                                            +--------------------------------------+
-                                  timelens.<your-domain>  (CNAME -> <project>.pages.dev)
+                                  timelens.<your-domain> (CNAME -> <project>.pages.dev)
 ```
 
 - The R2 bucket is never public. The viewer reads objects through a Pages

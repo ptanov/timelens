@@ -6,7 +6,7 @@ keyboard shortcuts and touch gestures).
 
 - **Capture**: GitHub Actions + Bash (`curl`, `ffmpeg`, `aws` CLI, `jq`)
 - **Storage**: Cloudflare R2, private bucket
-- **Viewer**: static HTML/JS on Cloudflare Pages at `timelens.<your-domain>`,
+- **Viewer**: static HTML/JS on Cloudflare Pages on your own (sub)domain,
   only reachable with a secret-key link
 
 Camera source URLs are **not** part of this repository. They live only in the
@@ -17,7 +17,7 @@ Design and roadmap: [docs/PLAN.md](docs/PLAN.md).
 ## Repository layout
 
 ```
-.github/workflows/capture.yml     every 10 minutes: scripts/capture.sh -> R2
+.github/workflows/capture.yml     scripts/capture.sh -> R2 (started by cron/ every 10 min)
 .github/workflows/keepalive.yml   monthly: keeps the schedule from being auto-disabled
 scripts/capture.sh                grab -> validate -> dedup -> upload -> manifest/status/index
 scripts/lib/                      shared helpers, storage backends (local | s3)
@@ -26,6 +26,7 @@ viewer/public/                    the viewer (index.html, app.js, style.css)
 viewer/functions/_middleware.js   secret-key access check (Cloudflare Pages Function)
 viewer/functions/media/[[path]].js serves /media/* from the private R2 bucket
 viewer/wrangler.toml              Pages config: output dir + R2 binding
+cron/worker.js                    Cloudflare Worker source: starts the workflows on time
 ```
 
 ---
@@ -133,7 +134,7 @@ Optional: put the three values into your local `.env` (`R2_ACCOUNT_ID`,
 
    | Setting | Value |
    |---|---|
-   | Project name | `timelens` (gives `<project>.pages.dev`, or a variant if taken) |
+   | Project name | `timelens` (gives `<project>.pages.dev`; Cloudflare adds a suffix if the name is taken) |
    | Production branch | `master` |
    | Framework preset | None |
    | Build command | *(empty)* |
@@ -159,7 +160,7 @@ Optional: put the three values into your local `.env` (`R2_ACCOUNT_ID`,
      stored in a cookie and removed from the address bar; bookmark the plain
      address afterwards.
 
-### 5. Custom domain `timelens.<your-domain>`
+### 5. Custom domain
 
 1. Pages project -> **Custom domains** -> **Set up a custom domain** ->
    `timelens.<your-domain>` -> Continue. If the domain is not on Cloudflare,
@@ -173,6 +174,50 @@ Optional: put the three values into your local `.env` (`R2_ACCOUNT_ID`,
 3. Back in Cloudflare click **Check DNS records**. Activation and the HTTPS
    certificate usually take a few minutes (rarely up to 24 h).
 4. Open `https://timelens.<your-domain>/?key=<your key>`.
+
+### 6. Scheduler (Cloudflare Cron Trigger)
+
+GitHub's own `schedule` is best effort: frequent crons are throttled to a few
+runs a day. A small Worker therefore starts the workflows every 10 minutes via
+the GitHub API (`workflow_dispatch`); the GitHub cron in `capture.yml` stays as
+a fallback. The Worker is set up by hand in the dashboard (it can start
+workflows of several repositories, so it is not deployed from this repo);
+`cron/worker.js` is its source.
+
+1. GitHub token: **Settings -> Developer settings -> Personal access tokens ->
+   Fine-grained tokens -> Generate new token**:
+
+   | Setting | Value |
+   |---|---|
+   | Name | `timelens-cron` |
+   | Expiration | up to 1 year (set a reminder to renew it) |
+   | Repository access | Only select repositories: every repo you put in `JOBS` |
+   | Permissions -> Repository | **Actions: Read and write** (nothing else) |
+
+   Every workflow in `JOBS` needs `workflow_dispatch:` under `on:` on the
+   branch given as `ref`.
+2. Cloudflare -> **Workers & Pages** -> **Create application** -> **Start
+   with Hello World** -> name `timelens-cron` -> **Deploy**.
+3. **Edit code** -> replace everything with the contents of `cron/worker.js`
+   -> **Deploy**.
+4. **Settings -> Triggers -> Cron Triggers -> Add**: `*/10 * * * *`.
+5. **Settings -> Variables and Secrets -> Add**:
+   - type **Text**, name `JOBS`, value (one entry per workflow):
+
+     ```json
+     [{"repo": "<github-user>/timelens", "workflow": "capture.yml", "ref": "master"}]
+     ```
+   - type **Secret**, name `GH_TOKEN`, value = the token.
+6. **Settings -> Domains & Routes**: disable the `workers.dev` route and
+   Preview URLs (the Worker only needs the cron trigger).
+7. Check after ~10 minutes: the Actions tab shows runs with event
+   **workflow_dispatch**, and Worker -> **Logs** shows `dispatched ...` lines.
+   `FAILED ... HTTP 401/403` = wrong or expired token or missing permission;
+   `HTTP 404` = wrong repo/workflow name or no `workflow_dispatch:` in it;
+   `HTTP 422` = wrong `ref`.
+
+To change the code later, paste the new `cron/worker.js` in **Edit code**; to
+change what runs, edit `JOBS`.
 
 ---
 
@@ -215,7 +260,11 @@ camera list.
   (see docs/PLAN.md).
 - Pages Functions: 100,000 requests/day free (every frame view is one request).
 - GitHub Actions: free for public repositories. Scheduled workflows are
-  best effort; the Keepalive workflow prevents the 60-day auto-disable.
+  best effort (frequent crons run only a few times a day), hence the
+  Cloudflare scheduler; the Keepalive workflow prevents the 60-day
+  auto-disable of the fallback cron.
+- Workers (scheduler): 100,000 requests/day and 10 ms CPU per invocation free;
+  the scheduler uses 144 invocations a day and well under 1 ms CPU each.
 
 ## Troubleshooting
 
