@@ -16,7 +16,12 @@
     </div>
     <select id="group" aria-label="Group" title="Group (M)" hidden></select>
     <select id="camera" aria-label="Camera" title="Camera (C, 1-9)"></select>
-    <select id="day" aria-label="Day" title="Day (, and .)"></select>
+    <select id="day" aria-label="Day" title="Day or period (, and .)"></select>
+    <select id="density" aria-label="Frames" title="Frames to play in a period" hidden>
+      <option value="all">Every frame</option>
+      <option value="hour">1 per hour</option>
+      <option value="day">1 per day (noon)</option>
+    </select>
     <div class="spacer"></div>
     <span id="status" class="status" hidden></span>
     <button id="helpBtn" class="help-btn" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">?</button>

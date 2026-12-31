@@ -230,10 +230,11 @@ kbd {
   /* header: [Camera|Grid] [day] [?] on the first row, group + camera below */
   .bar .spacer { display: none; }
   #day { flex: 1; min-width: 0; }
+  #density { order: 12; flex: 1 1 100%; min-width: 0; }
   #group { order: 10; flex: 1 1 45%; min-width: 0; }
   #camera { order: 11; flex: 1 1 50%; min-width: 0; }
   #group[hidden] + #camera { flex-basis: 100%; }
-  .status { order: 12; }
+  .status { order: 13; }
   .usage { display: none; }
 }
 

@@ -31,7 +31,7 @@ const MAX_ZOOM = 24;
 
 const $ = (id) => document.getElementById(id);
 const el = {
-  camera: $('camera'), group: $('group'), day: $('day'), status: $('status'),
+  camera: $('camera'), group: $('group'), day: $('day'), density: $('density'), status: $('status'),
   modeSingle: $('modeSingle'), modeGrid: $('modeGrid'),
   single: $('single'), grid: $('grid'), viewport: $('viewport'),
   empty: $('empty'), zoomHud: $('zoomHud'),
@@ -59,6 +59,8 @@ const fmtParts = new Intl.DateTimeFormat('en-GB', {
 const fmtTime = new Intl.DateTimeFormat('en-GB', { timeZone: TZ, hourCycle: 'h23', hour: '2-digit', minute: '2-digit', second: '2-digit' });
 const fmtHM = new Intl.DateTimeFormat('en-GB', { timeZone: TZ, hourCycle: 'h23', hour: '2-digit', minute: '2-digit' });
 const fmtDayLabel = new Intl.DateTimeFormat('en-GB', { timeZone: TZ, weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
+const fmtDayTime = new Intl.DateTimeFormat('en-GB', { timeZone: TZ, hourCycle: 'h23', weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+const fmtDM = new Intl.DateTimeFormat('en-GB', { timeZone: TZ, day: 'numeric', month: 'short' });
 
 const localDay = (ms) => fmtDate.format(ms);          // YYYY-MM-DD in Sofia
 const utcDay = (ms) => new Date(ms).toISOString().slice(0, 10);
@@ -80,8 +82,10 @@ const state = {
   mode: 'grid',
   group: '',             // '' = all groups
   cam: null,
-  day: null,
-  frames: new Map(),     // cam -> [{t, key, w, h}] for the selected local day
+  day: null,             // local day YYYY-MM-DD, or a period: 'range:7', 'range:30', 'range:all'
+  density: 'all',        // in a period: 'all' frames, 1 per 'hour', 1 per 'day'
+  viewDays: [],          // local days in view, oldest first
+  frames: new Map(),     // cam -> [{t, key, w, h}] for the days in view
   times: [],             // playback timeline (ms)
   idx: 0,
   dir: 0,                // 0 paused, 1 forward, -1 backward
@@ -142,21 +146,67 @@ function availableDays() {
   return [...set].sort().reverse();
 }
 
-async function loadDayFrames(cam, day) {
+// Periods offered above the single days in the day menu.
+const RANGES = [['range:7', 'Last 7 days', 'all'], ['range:30', 'Last 30 days', 'hour'], ['range:all', 'All days', 'day']];
+const isRange = (d) => typeof d === 'string' && d.startsWith('range:');
+
+function viewDays() {  // local days in view, oldest first
+  if (!isRange(state.day)) return [state.day];
+  const days = availableDays();             // newest first
+  if (state.day === 'range:all' || !days.length) return days.slice().reverse();
+  const first = addDays(days[0], -(+state.day.slice(6) - 1));   // counted back from the newest day
+  return days.filter((d) => d >= first).reverse();
+}
+
+// Manifests of finished UTC days do not change (until compaction, which keeps
+// the same frames), so a period does not fetch them again on every refresh.
+const manifestCache = new Map();
+function getManifest(cam, utcD) {
+  const path = `manifests/${cam}/${utcD}.json`;
+  const done = utcD < utcDay(Date.now());
+  if (done && manifestCache.has(path)) return manifestCache.get(path);
+  const p = getJSON(path).catch((e) => { console.warn(e); manifestCache.delete(path); return null; });
+  if (done) manifestCache.set(path, p);
+  return p;
+}
+
+async function loadFrames(cam, days) {
   // Local day D = parts of UTC days D-1 and D.
-  const lists = await Promise.all([addDays(day, -1), day].map((d) =>
-    getJSON(`manifests/${cam}/${d}.json`).catch((e) => { console.warn(e); return null; })));
+  const want = new Set(days);
+  const known = new Set((state.index.days || {})[cam] || []);
+  const utc = [...new Set(days.flatMap((d) => [addDays(d, -1), d]))].filter((d) => known.has(d));
+  const lists = await Promise.all(utc.map((d) => getManifest(cam, d)));
   const frames = [];
   for (const m of lists) {
     const video = m && m.video;
     for (const f of (m && m.frames) || []) {
       const t = Date.parse(f.t);
-      if (localDay(t) !== day) continue;
+      if (!want.has(localDay(t))) continue;
       if (f.key) frames.push({ t, key: f.key, thumb: f.thumb || null, w: f.w, h: f.h });
       else if (video && f.vi != null) frames.push({ t, key: null, video, vi: f.vi, w: f.w, h: f.h });
     }
   }
   frames.sort((a, b) => a.t - b.t);
+  return isRange(state.day) ? thin(frames, state.density) : frames;
+}
+
+// Fewer frames for long periods: the first frame of each hour, or the frame
+// closest to noon of each day.
+function thin(frames, density) {
+  if (density === 'hour') {
+    let last = null;
+    return frames.filter((f) => { const h = Math.floor(f.t / HOUR); if (h === last) return false; last = h; return true; });
+  }
+  if (density === 'day') {
+    const best = new Map();
+    for (const f of frames) {
+      const d = localDay(f.t);
+      const dist = Math.abs(f.t - (localMidnight(d) + 12 * HOUR));
+      const b = best.get(d);
+      if (!b || dist < b.dist) best.set(d, { f, dist });
+    }
+    return [...best.values()].map((b) => b.f);
+  }
   return frames;
 }
 
@@ -173,11 +223,20 @@ function camsInView() {
 async function loadView({ keepTime = true } = {}) {
   const cams = camsInView();
   const prevT = state.times[state.idx];
-  const lists = await Promise.all(cams.map((c) => loadDayFrames(c, state.day)));
+  state.viewDays = viewDays();
+  const lists = await Promise.all(cams.map((c) => loadFrames(c, state.viewDays)));
   state.frames = new Map(cams.map((c, i) => [c, lists[i]]));
   const all = new Set();
   for (const list of lists) for (const f of list) all.add(f.t);
   state.times = [...all].sort((a, b) => a - b);
+  if (isRange(state.day) && state.density !== 'all') {
+    // one step per hour / day: the latest frame time in it, so every camera's
+    // frame of that hour / day is at or before the step
+    const bucket = state.density === 'day' ? (t) => localDay(t) : (t) => Math.floor(t / HOUR);
+    const last = new Map();
+    for (const t of state.times) last.set(bucket(t), t);
+    state.times = [...last.values()];
+  }
   await loadStatus(cams);
 
   if (state.live || !state.times.length) {
@@ -343,6 +402,18 @@ function framesAhead(fromIdx, dir, n) {
   return out;
 }
 const isLoaded = (key) => { const e = cache.get(key); return !!(e && e.done); };
+
+// Near the end of the timeline (or the start, when playing backwards) also
+// fetch the frames playback restarts from, so Play starts without buffering.
+function preloadWrap(idx) {
+  const n = state.times.length;
+  if (n < 2) return;
+  const dir = state.dir || 1;
+  const keys = dir > 0
+    ? (idx >= n - 1 - PRELOAD_AHEAD ? framesAhead(0, 1, BUFFER_FRAMES) : [])
+    : (idx <= PRELOAD_AHEAD ? framesAhead(n - 1, -1, BUFFER_FRAMES) : []);
+  for (const k of keys) loadImage(k);   // also keeps them fresh in the cache
+}
 
 function preload(fromIdx, dir) {
   const step = dir < 0 ? -1 : 1;
@@ -605,7 +676,7 @@ async function show(idx) {
       }
       if (r && r.img) {
         if (!fromVideo && img.getAttribute('src') !== r.img.src) img.src = r.img.src;
-        age.textContent = Math.abs(r.f.t - t) > GRID_STALE_MS ? fmtHM.format(r.f.t) : '';
+        age.textContent = Math.abs(r.f.t - t) > GRID_STALE_MS ? (isRange(state.day) ? fmtDayTime : fmtHM).format(r.f.t) : '';
       } else {
         img.removeAttribute('src');
         age.textContent = 'no frame';
@@ -614,11 +685,12 @@ async function show(idx) {
   }
 
   state.idx = idx;
-  el.time.textContent = fmtTime.format(t);
+  el.time.textContent = isRange(state.day) ? fmtDayTime.format(t) : fmtTime.format(t);
   el.counter.textContent = `${idx + 1} / ${n}`;
   drawTimeline();
   updateHash();
   preload(idx, state.dir || 1);
+  preloadWrap(idx);
 }
 
 function offlineText(cam) {
@@ -676,8 +748,9 @@ function renderUsage() {
 // ---------------------------------------------------------------- timeline
 
 function timelineRange() {
-  const day0 = localMidnight(state.day);
-  const day1 = localMidnight(addDays(state.day, 1));
+  const days = state.viewDays.length ? state.viewDays : [state.day];
+  const day0 = localMidnight(days[0]);
+  const day1 = localMidnight(addDays(days[days.length - 1], 1));
   if (!state.times.length) return [day0, day1];
   let a = Math.floor(state.times[0] / HOUR) * HOUR;
   let b = Math.ceil((state.times[state.times.length - 1] + 1) / HOUR) * HOUR;
@@ -702,17 +775,19 @@ function drawTimeline() {
   g.fillRect(0, 0, w, h);
 
   // ticks
-  const minutes = [1, 2, 5, 10, 15, 30, 60, 120, 180, 360];
+  const minutes = [1, 2, 5, 10, 15, 30, 60, 120, 180, 360, 720, 1440, 2880, 7 * 1440, 14 * 1440, 28 * 1440, 91 * 1440];
   const spanMin = (r1 - r0) / 60e3;
-  const step = (minutes.find((m) => (w / (spanMin / m)) >= 70) || 360) * 60e3;
+  const step = (minutes.find((m) => (w / (spanMin / m)) >= 70) || minutes[minutes.length - 1]) * 60e3;
+  const off = tzOffset(r0);   // ticks on Sofia hours / midnights
   g.font = '11px system-ui, sans-serif';
   g.textBaseline = 'top';
-  for (let t = Math.ceil(r0 / step) * step; t <= r1; t += step) {
+  for (let t = Math.ceil((r0 + off) / step) * step - off; t <= r1; t += step) {
     const xx = Math.round(x(t)) + 0.5;
-    g.strokeStyle = '#2b3340';
+    const midnight = fmtHM.format(t) === '00:00';
+    g.strokeStyle = midnight && spanMin > 1440 ? '#3d4757' : '#2b3340';
     g.beginPath(); g.moveTo(xx, 0); g.lineTo(xx, h); g.stroke();
     g.fillStyle = '#8b96a5';
-    g.fillText(fmtHM.format(t), xx + 3, 2);
+    g.fillText(step >= DAY || (midnight && spanMin > 1440) ? fmtDM.format(t) : fmtHM.format(t), xx + 3, 2);
   }
 
   // frame marks
@@ -752,8 +827,8 @@ function play(dir) {
   setLive(false);
   if (state.dir === dir) { pause(); return; }
   const n = state.times.length;
-  if (dir > 0 && state.idx >= n - 1) state.idx = 0;
-  if (dir < 0 && state.idx <= 0) state.idx = n - 1;
+  if (dir > 0 && state.idx >= n - 1) state.idx = -1;   // the first tick shows frame 0
+  if (dir < 0 && state.idx <= 0) state.idx = n;
   state.dir = dir;
   tickToken++;
   updateButtons();
@@ -799,7 +874,7 @@ function setLive(on) {
   if (on) {
     pause();
     const today = localDay(Date.now());
-    if (state.day !== today && availableDays().includes(today)) {
+    if (!isRange(state.day) && state.day !== today && availableDays().includes(today)) {
       state.day = today; el.day.value = today;
       loadView();
     } else {
@@ -860,9 +935,35 @@ function cycleGroup(d) {
 function fillDays() {
   const days = availableDays();
   const cur = state.day;
-  el.day.replaceChildren(...days.map((d) => new Option(fmtDayLabel.format(localMidnight(d) + 12 * HOUR), d)));
-  state.day = days.includes(cur) ? cur : (days[0] || localDay(Date.now()));
+  const opts = [];
+  if (days.length > 1) {
+    const og = document.createElement('optgroup');
+    og.label = 'Period';
+    og.append(...RANGES.map(([v, label]) => new Option(label, v)));
+    opts.push(og);
+  }
+  const og = document.createElement('optgroup');
+  og.label = 'Day';
+  og.append(...days.map((d) => new Option(fmtDayLabel.format(localMidnight(d) + 12 * HOUR), d)));
+  opts.push(og);
+  el.day.replaceChildren(...opts);
+  const ok = days.includes(cur) || (isRange(cur) && days.length > 1 && RANGES.some(([v]) => v === cur));
+  state.day = ok ? cur : (days[0] || localDay(Date.now()));
   el.day.value = state.day;
+  el.density.hidden = !isRange(state.day);
+  el.density.value = state.density;
+}
+function setDay(day) {
+  setLive(false);
+  if (isRange(day) && day !== state.day) {
+    state.density = RANGES.find(([v]) => v === day)[2];   // sensible default per period
+    el.density.value = state.density;
+  }
+  state.day = day;
+  el.day.value = day;
+  el.density.hidden = !isRange(day);
+  state.times = [];
+  loadView({ keepTime: false });
 }
 
 function setMode(mode) {
@@ -885,6 +986,7 @@ function updateHash() {
     if (state.cam) p.set('cam', state.cam);
     if (state.group) p.set('group', state.group);
     p.set('day', state.day);
+    if (isRange(state.day)) p.set('density', state.density);
     if (state.times.length && !state.live) p.set('t', new Date(state.times[state.idx]).toISOString());
     if (state.live) p.set('live', '1');
     history.replaceState(null, '', '#' + p.toString());
@@ -896,13 +998,15 @@ function readHash() {
   if (p.get('cam')) state.cam = p.get('cam');
   if (p.get('group')) state.group = p.get('group');
   if (p.get('day')) state.day = p.get('day');
+  if (['all', 'hour', 'day'].includes(p.get('density'))) state.density = p.get('density');
   if (p.get('t')) state.pendingT = Date.parse(p.get('t'));
   return p.get('live') === '1' || !p.get('t');
 }
 
 el.camera.addEventListener('change', () => { state.cam = el.camera.value; view.img = null; view.size = ''; loadView(); });
 el.group.addEventListener('change', () => setGroup(el.group.value));
-el.day.addEventListener('change', () => { setLive(false); state.day = el.day.value; state.times = []; loadView({ keepTime: false }); });
+el.day.addEventListener('change', () => setDay(el.day.value));
+el.density.addEventListener('change', () => { state.density = el.density.value; loadView(); });
 el.modeSingle.addEventListener('click', () => setMode('single'));
 el.modeGrid.addEventListener('click', () => setMode('grid'));
 el.play.addEventListener('click', () => play(1));
@@ -943,16 +1047,14 @@ function selectCamera(i) {
   loadView();
 }
 
-function changeDay(d) {  // d = -1 older, +1 newer
-  const days = availableDays();           // newest first
-  const i = days.indexOf(state.day) - d;
-  if (i < 0 || i >= days.length) { flash(d < 0 ? 'No older day' : 'No newer day'); return; }
-  setLive(false);
-  state.day = days[i];
-  el.day.value = state.day;
-  state.times = [];
+function changeDay(d) {  // d = -1 older, +1 newer; walks the menu: periods above the newest day
+  const items = [...el.day.options].map((o) => o.value);   // periods (longest last), then days newest first
+  const ranges = items.filter(isRange).reverse();          // All, 30, 7
+  const order = [...ranges, ...items.filter((v) => !isRange(v))];   // newer = towards the front
+  const i = order.indexOf(state.day) - d;
+  if (i < 0 || i >= order.length) { flash(d < 0 ? 'No older day' : 'No newer day'); return; }
+  setDay(order[i]);
   flash(el.day.selectedOptions[0]?.text || state.day);
-  loadView({ keepTime: false });
 }
 
 function panBy(dx, dy) {
@@ -991,7 +1093,7 @@ const SHORTCUTS = [
   ['Navigation', [
     [['C', 'Shift C'], 'Next / previous camera'],
     [['1', '\u2026', '9'], 'Camera by number'],
-    [[',', '.'], 'Previous / next day'],
+    [[',', '.'], 'Previous / next day (after the newest: last 7 / 30 / all days)'],
     [['G'], 'Toggle grid / single camera'],
     [['Esc'], 'Back to the grid'],
     [['M', 'Shift M'], 'Next / previous group (mountain)'],
