@@ -1,7 +1,7 @@
 /* TimeLens viewer: timelapse playback of stored webcam frames.
  *
  * Data (all relative to MEDIA):
- *   index.json                       {cameras: [{id, label, group?}], days: {cam: [UTC days]}}
+ *   index.json                       {cameras: [{id, label, group?}], days: {cam: [UTC days]}, usage?}
  *   manifests/<cam>/<UTC day>.json   {frames: [{t, key, w, h, ...}]}, or for days
  *                                    compacted into a video: {video: {key, fps},
  *                                    frames: [{t, vi (frame index in the video), ...}]}
@@ -39,6 +39,7 @@ const el = {
   speed: $('speed'), live: $('live'), time: $('time'), counter: $('counter'),
   timeline: $('timeline'), timelineCanvas: $('timelineCanvas'),
   help: $('help'), helpBtn: $('helpBtn'), flash: $('flash'),
+  offlineBadge: $('offlineBadge'), usage: $('usage'), helpUsage: $('helpUsage'),
 };
 
 // The frame is drawn on a canvas (decoded images, no flicker, easy zoom math).
@@ -542,7 +543,7 @@ function buildGrid() {
     const tile = document.createElement('div');
     tile.className = 'tile';
     tile.dataset.cam = c.id;
-    tile.innerHTML = '<img alt=""><canvas hidden></canvas><span class="label"></span><span class="age"></span>';
+    tile.innerHTML = '<img alt=""><canvas hidden></canvas><span class="label"></span><span class="age"></span><span class="offline" hidden></span>';
     tile.querySelector('.label').textContent = showGroup ? `${groupOf(c)} \u00b7 ${c.label}` : c.label;
     tile.querySelector('img').alt = c.label;
     tile.title = 'Open this camera';
@@ -620,17 +621,56 @@ async function show(idx) {
   preload(idx, state.dir || 1);
 }
 
+function offlineText(cam) {
+  const s = state.status.get(cam);
+  if (!s || !s.offline_since) return '';
+  const since = Date.parse(s.offline_since);
+  return `Offline since ${fmtDayLabel.format(since)} ${fmtHM.format(since)}`;
+}
+
 function renderStatus() {
   const msgs = [];
   for (const cam of camsInView()) {
-    const s = state.status.get(cam);
-    if (s && s.offline_since) {
-      const since = Date.parse(s.offline_since);
-      msgs.push(`${state.mode === 'grid' ? cameraLabel(cam) + ': ' : ''}offline since ${fmtDayLabel.format(since)} ${fmtHM.format(since)}`);
-    }
+    const txt = offlineText(cam);
+    if (txt) msgs.push(state.mode === 'grid' ? `${cameraLabel(cam)}: ${txt.toLowerCase()}` : txt);
   }
   el.status.hidden = !msgs.length;
   el.status.textContent = msgs.join(' | ');
+  // the same, on the camera itself
+  el.grid.querySelectorAll('.tile').forEach((tile) => {
+    const badge = tile.querySelector('.offline');
+    const txt = offlineText(tile.dataset.cam);
+    badge.textContent = txt;
+    badge.hidden = !txt;
+    tile.classList.toggle('is-offline', !!txt);
+  });
+  const txt = state.mode === 'single' ? offlineText(state.cam) : '';
+  el.offlineBadge.textContent = txt;
+  el.offlineBadge.hidden = !txt;
+}
+
+// storage used in the bucket vs the free tier (index.json "usage", refreshed hourly by capture)
+function fmtBytes(b) {
+  if (b >= 1e9) return `${+(b / 1e9).toFixed(b >= 1e10 ? 1 : 2)} GB`;
+  if (b >= 1e6) return `${Math.round(b / 1e6)} MB`;
+  return `${Math.round(b / 1e3)} KB`;
+}
+function renderUsage() {
+  const u = state.index && state.index.usage;
+  if (OFFLINE || !u || !u.bytes) { el.usage.hidden = el.helpUsage.hidden = true; return; }
+  const free = u.free_bytes || 10e9;
+  const left = free - u.bytes;
+  const pct = Math.round((u.bytes / free) * 100);
+  const short = `Storage ${fmtBytes(u.bytes)} / ${fmtBytes(free)}`;
+  const long = left >= 0
+    ? `Storage: ${fmtBytes(u.bytes)} used of ${fmtBytes(free)} free (${pct}%), ${fmtBytes(left)} left`
+    : `Storage: ${fmtBytes(u.bytes)} used, ${fmtBytes(-left)} over the ${fmtBytes(free)} free tier`;
+  const when = u.updated ? ` \u00b7 ${u.objects} files, checked ${fmtHM.format(Date.parse(u.updated))}` : '';
+  el.usage.textContent = left >= 0 ? `${short} \u00b7 ${fmtBytes(left)} left` : `${short} \u00b7 over free tier`;
+  el.usage.title = long + when;
+  el.usage.classList.toggle('warn', pct >= 80);
+  el.helpUsage.textContent = long + when;
+  el.usage.hidden = el.helpUsage.hidden = false;
 }
 
 // ---------------------------------------------------------------- timeline
@@ -772,6 +812,7 @@ function setLive(on) {
 async function refreshLive() {
   try {
     state.index = (await getJSON('index.json')) || state.index;
+    renderUsage();
     fillDays();
     await loadView();
   } catch (e) { console.warn(e); }
@@ -1063,6 +1104,7 @@ document.addEventListener('keydown', (e) => {
     el.empty.textContent = 'Cannot load index: ' + e.message;
     return;
   }
+  renderUsage();
   fillGroups();
   fillCameras();
   fillDays();

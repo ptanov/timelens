@@ -19,6 +19,8 @@ cd "$ROOT"
 
 : "${TIMELENS_STREAMS:?TIMELENS_STREAMS is not set (see .env.example)}"
 : "${GRAB_TIMEOUT:=60}"
+: "${USAGE_INTERVAL:=3600}"       # seconds between storage usage scans
+: "${STORAGE_FREE_BYTES:=10000000000}"  # R2 free tier (10 GB)
 : "${THUMB_WIDTH:=640}"   # grid thumbnails; frames this narrow or smaller get none
 
 require_tools curl jq ffmpeg ffprobe sha256sum od timeout
@@ -247,6 +249,21 @@ else
     .cameras = [$streams[] | {id, label: (.label // .id)} + (if .group then {group} else {} end)]
     | reduce $stored[] as $id (.; .days[$id] = ((.days[$id] // []) + [$day] | unique))
   ' "$index" >"$index.new"
+  # storage usage: one bucket listing at most every USAGE_INTERVAL seconds
+  now=$(date -u +%s)
+  last=$(jq -r '.usage.updated // empty' "$index" | { read -r d && date -u -d "$d" +%s || echo 0; })
+  if (( now - last >= USAGE_INTERVAL )); then
+    if usage=$(storage_usage); then
+      read -r ubytes uobjects <<<"$usage"
+      jq -S --argjson b "$ubytes" --argjson n "$uobjects" --argjson free "$STORAGE_FREE_BYTES" \
+        --arg ts "$(date -u -d "@$now" +%FT%TZ)" \
+        '.usage = {bytes: $b, objects: $n, free_bytes: $free, updated: $ts}' "$index.new" >"$index.tmp" \
+        && mv "$index.tmp" "$index.new"
+      log "storage: $ubytes bytes in $uobjects objects"
+    else
+      log "warning: storage usage scan failed"
+    fi
+  fi
   if ! cmp -s <(jq -S . "$index") "$index.new" || (( rc == 1 )); then
     storage_put "$index.new" index.json application/json "$CACHE_NONE" || log "warning: index upload failed"
   fi

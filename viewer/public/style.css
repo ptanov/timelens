@@ -134,6 +134,18 @@ button[aria-pressed="true"] { background: #2a3a52; border-color: var(--accent); 
   background: #000b; padding: 2px 8px; border-radius: 4px; font-size: 12px; color: var(--warn);
 }
 .tile .age:empty { display: none; }
+.tile .offline, .offline-badge {
+  position: absolute; left: 6px; bottom: 6px;
+  background: #b3261ee6; color: #fff; font-weight: 600;
+  padding: 3px 10px; border-radius: 4px; font-size: 12px;
+  pointer-events: none;
+}
+.offline-badge { left: 10px; top: 10px; bottom: auto; font-size: 14px; }
+.tile .offline[hidden], .offline-badge[hidden] { display: none; }
+.tile.is-offline { outline: 2px solid #b3261e; outline-offset: -2px; }
+.usage { font-size: 12px; white-space: nowrap; }
+.usage.warn { color: var(--warn); }
+.help-usage { margin: 16px 0 0; font-size: 13px; }
 
 /* --- controls ----------------------------------------------------------- */
 .row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
@@ -222,6 +234,7 @@ kbd {
   #camera { order: 11; flex: 1 1 50%; min-width: 0; }
   #group[hidden] + #camera { flex-basis: 100%; }
   .status { order: 12; }
+  .usage { display: none; }
 }
 
 /* Phone in landscape: frame fills the screen, controls float over it and a

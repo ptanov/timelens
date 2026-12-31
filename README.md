@@ -290,6 +290,11 @@ STORAGE_BACKEND=s3 R2_ACCOUNT_ID=... R2_ACCESS_KEY_ID=... R2_SECRET_ACCESS_KEY=.
   on clear days; the four Kopitoto cameras (2560x1440) add ~300 MB/day.
   The daily Compact workflow turns days older than 14 days into AV1 videos
   at roughly 10-30% of the size (see docs/PLAN.md).
+  The viewer shows the current usage next to the Live button (and in the
+  help panel). Capture lists the bucket once an hour to measure it
+  (`USAGE_INTERVAL`, seconds); the free amount shown comes from
+  `STORAGE_FREE_BYTES` (default 10 GB). Both can be set as repository
+  variables.
 - Pages Functions: 100,000 requests/day free (every frame view is one request).
 - GitHub Actions: free for public repositories. Scheduled workflows are
   best effort (frequent crons run only a few times a day), hence the

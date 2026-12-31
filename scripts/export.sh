@@ -159,6 +159,7 @@ jq --arg from "$FROM" --arg to "$TO" --arg only "$ONLY" '
   | .days |= (with_entries(select(($only | length) == 0 or (.key as $k | $only | index($k))))
               | map_values(map(select(. >= $from and . <= $to))) | with_entries(select(.value | length > 0)))
   | .days as $d | .cameras |= map(select($d[.id]))
+  | del(.usage)
 ' "$WORK/index.json" >"$WORK/index.out.json"
 write_json "$WORK/index.out.json" index.json
 

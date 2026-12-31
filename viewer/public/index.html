@@ -29,6 +29,7 @@
         <div id="empty" class="empty" hidden>No frames for this day</div>
       </div>
       <div class="zoom-hud" id="zoomHud" hidden></div>
+      <div id="offlineBadge" class="offline-badge" hidden></div>
     </div>
     <div id="grid" class="grid"></div>
     <div id="flash" class="flash" hidden></div>
@@ -41,6 +42,7 @@
         <button class="help-close" aria-label="Close">&times;</button>
       </div>
       <div class="help-body"></div>
+      <p id="helpUsage" class="help-usage muted" hidden></p>
     </div>
   </div>
 
@@ -61,6 +63,7 @@
         </select>
       </label>
       <button id="live" title="Jump to latest and follow (L)">Live</button>
+      <span id="usage" class="usage muted" hidden></span>
       <div class="spacer"></div>
       <div class="clock">
         <span id="time">--:--</span>

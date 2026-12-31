@@ -5,6 +5,7 @@
 #
 # storage_get <key> <dest-file>  -> 0 found, 1 not found, 2 other error
 # storage_put <src-file> <key> <content-type> <cache-control>
+# storage_usage                  -> prints "<bytes> <objects>" for the whole store
 
 storage_init() {
   case "${STORAGE_BACKEND:-local}" in
@@ -72,6 +73,19 @@ storage_put() {
 CACHE_IMMUTABLE="public, max-age=31536000, immutable"
 # shellcheck disable=SC2034
 CACHE_NONE="no-cache"
+
+# storage_usage - total size and number of objects (one listing of the store)
+storage_usage() {
+  case "${STORAGE_BACKEND:-local}" in
+    local)
+      find "$LOCAL_DIR" -type f -printf '%s\n' 2>/dev/null | awk '{b += $1; n++} END {printf "%d %d\n", b, n}'
+      ;;
+    s3)
+      aws s3 ls --endpoint-url "$S3_ENDPOINT" --recursive --summarize "s3://$R2_BUCKET/" \
+        | awk '/Total Objects:/ {n = $3} /Total Size:/ {b = $3} END {if (b == "") exit 1; printf "%d %d\n", b, n}'
+      ;;
+  esac
+}
 
 # storage_delete_prefix <prefix/>  - delete every object under a prefix
 storage_delete_prefix() {
