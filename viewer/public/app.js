@@ -1,6 +1,7 @@
 /* TimeLens viewer: timelapse playback of stored webcam frames.
  *
  * Data (all relative to MEDIA):
+ *   daily/<cam>.json                 {days: {YYYY-MM-DD: frame closest to noon}}
  *   index.json                       {cameras: [{id, label, group?}], days: {cam: [UTC days]}, usage?}
  *   manifests/<cam>/<UTC day>.json   {frames: [{t, key, w, h, ...}]}, or for days
  *                                    compacted into a video: {video: {key, fps},
@@ -170,9 +171,27 @@ function getManifest(cam, utcD) {
   return p;
 }
 
+// daily/<cam>.json: one frame per local day (closest to noon), kept by capture.
+async function loadDaily(cam, want) {
+  const d = await getJSON(`daily/${cam}.json`).catch((e) => { console.warn(e); return null; });
+  if (!d || !d.days) return null;
+  const frames = [];
+  for (const [day, f] of Object.entries(d.days)) {
+    if (!want.has(day)) continue;
+    const t = Date.parse(f.t);
+    if (f.key) frames.push({ t, key: f.key, thumb: f.thumb || null, w: f.w, h: f.h });
+    else if (f.video && f.vi != null) frames.push({ t, key: null, video: f.video, vi: f.vi, w: f.w, h: f.h });
+  }
+  return frames.sort((a, b) => a.t - b.t);
+}
+
 async function loadFrames(cam, days) {
-  // Local day D = parts of UTC days D-1 and D.
   const want = new Set(days);
+  if (isRange(state.day) && state.density === 'day') {
+    const daily = await loadDaily(cam, want);
+    if (daily) return daily;   // else (no daily file yet, old export): from the manifests
+  }
+  // Local day D = parts of UTC days D-1 and D.
   const known = new Set((state.index.days || {})[cam] || []);
   const utc = [...new Set(days.flatMap((d) => [addDays(d, -1), d]))].filter((d) => known.has(d));
   const lists = await Promise.all(utc.map((d) => getManifest(cam, d)));

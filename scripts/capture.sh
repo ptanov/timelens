@@ -13,6 +13,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 . "$ROOT/scripts/lib/common.sh"
 # shellcheck source=scripts/lib/storage.sh
 . "$ROOT/scripts/lib/storage.sh"
+# shellcheck source=scripts/lib/daily.sh
+. "$ROOT/scripts/lib/daily.sh"
 
 load_env "$ROOT"
 cd "$ROOT"
@@ -71,6 +73,14 @@ grab_hls() {  # <url> <referer> <out>
 is_jpeg() {  # <file>: JPEG magic bytes and a sane size
   [[ -s "$1" ]] && (( $(stat -c %s "$1") > 1024 )) &&
     [[ "$(head -c 3 "$1" | od -An -tx1 | tr -d ' \n')" == "ffd8ff" ]]
+}
+
+jpeg_complete() {  # <file>: ends with the JPEG end marker and decodes cleanly
+  # (a partly downloaded image would otherwise be "repaired" by the downscale,
+  # with the missing part filled in green)
+  [[ "$(tail -c 2 "$1" | od -An -tx1 | tr -d ' \n')" == "ffd9" ]] || return 1
+  local err
+  err=$(ffmpeg -nostdin -v error -i "$1" -f null - 2>&1) && [[ -z "$err" ]]
 }
 
 image_size() {  # <file> -> "WxH"
@@ -134,19 +144,29 @@ capture_one() {
 }
 
 # Runs inside capture_one; sets outcome/detail/sha. Returns non-zero on error.
-_capture_steps() {
-  # 1. grab
+_grab() {
   case "$type" in
     jpeg) grab_jpeg "$url" "$ref" "$frame" 2>"$dir/grab.err" ;;
     hls)  grab_hls  "$url" "$ref" "$frame" 2>"$dir/grab.err" ;;
     json) grab_json "$url" "$ref" "$image_expr" "$frame" 2>"$dir/grab.err" ;;
     *)    false ;;
-  esac || {
+  esac
+}
+
+_capture_steps() {
+  # 1. grab (once more if the image arrived incomplete)
+  _grab || {
     outcome=error
     detail="grab failed ($type): $(tr '\n' ' ' <"$dir/grab.err" | sed -E "s#https?://[^ ]+#<url>#g" | cut -c1-200)"
     return 1
   }
   is_jpeg "$frame" || { outcome=error; detail="not a valid JPEG"; return 1; }
+  if ! jpeg_complete "$frame"; then
+    sleep 3
+    if ! _grab || ! is_jpeg "$frame" || ! jpeg_complete "$frame"; then
+      outcome=error; detail="incomplete JPEG (partly downloaded)"; return 1
+    fi
+  fi
 
   # 1b. optional downscale (cameras with "max_width"): smaller frames, same look.
   #     Deterministic, so identical source frames still dedup below.
@@ -268,6 +288,14 @@ else
     storage_put "$index.new" index.json application/json "$CACHE_NONE" || log "warning: index upload failed"
   fi
 fi
+
+# Daily list (one frame per day, for long periods in the viewer)
+for id in "${stored_ids[@]+"${stored_ids[@]}"}"; do
+  days=()
+  [[ -s "$index.new" ]] && mapfile -t days < <(jq -r --arg id "$id" '.days[$id][]?' "$index.new")
+  daily_update "$id" "$WORK/$id/manifest.json" "$WORK/$id" "${days[@]+"${days[@]}"}" ||
+    log "warning: could not update daily/$id.json"
+done
 
 if (( failed == ${#CAMERAS[@]} )); then
   die "all cameras failed"

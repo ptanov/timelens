@@ -6,6 +6,7 @@ const ALLOWED = new RegExp('^(?:' + [
   'index\\.json',
   'status/[a-z0-9-]+\\.json',
   'manifests/[a-z0-9-]+/\\d{4}-\\d{2}-\\d{2}\\.json',
+  'daily/[a-z0-9-]+\\.json',
   'frames/[a-z0-9-]+/\\d{4}/\\d{2}/\\d{2}/\\d{6}\\.jpg',
   'thumbs/[a-z0-9-]+/\\d{4}/\\d{2}/\\d{2}/\\d{6}\\.jpg',
   'videos/[a-z0-9-]+/\\d{4}/\\d{2}/\\d{2}\\.(?:mp4|json)',

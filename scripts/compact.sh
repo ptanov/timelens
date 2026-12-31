@@ -6,7 +6,8 @@
 # no video yet:
 #   download frames -> encode videos/<cam>/YYYY/MM/DD.mp4 -> check frame count
 #   -> upload video -> update manifest (video info, frame index "vi" instead
-#   of "key") -> delete frames/<cam>/YYYY/MM/DD/
+#   of "key") -> point daily/<cam>.json at the video -> delete
+#   frames/<cam>/YYYY/MM/DD/
 # Frames are deleted only after the video and the new manifest are stored.
 # Safe to re-run: compacted days are skipped, a failed day is retried later.
 #
@@ -21,6 +22,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 . "$ROOT/scripts/lib/common.sh"
 # shellcheck source=scripts/lib/storage.sh
 . "$ROOT/scripts/lib/storage.sh"
+# shellcheck source=scripts/lib/daily.sh
+. "$ROOT/scripts/lib/daily.sh"
 
 load_env "$ROOT"
 cd "$ROOT"
@@ -96,6 +99,14 @@ compact_day() {  # <cam> <day>; returns 0 done/skipped, 1 failed
   ' "$manifest" >"$manifest.new"
   storage_put "$manifest.new" "$manifest_key" application/json "$CACHE_NONE" ||
     { log "$cam $day: manifest upload failed"; return 1; }
+  # daily list: point at the video before the frames go. Twice, a few seconds
+  # apart, so a capture run writing the same file meanwhile cannot undo it.
+  if ! { daily_compacted "$cam" "$manifest.new" "$dir" && sleep "${DAILY_SETTLE:-5}" &&
+         daily_compacted "$cam" "$manifest.new" "$dir"; }; then
+    log "$cam $day: warning: could not update daily/$cam.json, keeping the frames"
+    rm -rf "$dir"
+    return 0
+  fi
   storage_delete_prefix "$frames_prefix" || log "$cam $day: warning: could not delete frames"
   storage_delete_prefix "thumbs/$cam/${ymd}/" || log "$cam $day: warning: could not delete thumbnails"
 

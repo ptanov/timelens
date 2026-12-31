@@ -44,11 +44,16 @@ Defined in `TIMELENS_STREAMS` (JSON array of `{id, label, group?, type, url, ref
 
 ```
 frames/<cam>/YYYY/MM/DD/HHMMSS.jpg      full-resolution frames (last ~14 days)
+thumbs/<cam>/YYYY/MM/DD/HHMMSS.jpg      640 px grid thumbnails (same lifetime)
 manifests/<cam>/YYYY-MM-DD.json         [{t, key, sha256, w, h, luma}] per day;
                                         after compaction {video, frames: [{t, vi, ...}]}
 videos/<cam>/YYYY/MM/DD.mp4             compacted older days (one frame per capture)
+daily/<cam>.json                        one frame per local day (closest to noon),
+                                        for playing long periods; kept by capture,
+                                        repointed to the video by compaction
 status/<cam>.json                       last success, last error, offline since
-index.json                              cameras (id, label) + available days
+index.json                              cameras (id, label, group) + available days
+                                        + storage usage (refreshed hourly)
 ```
 
 ## Capture (`scripts/capture.sh`, every 10 minutes)
