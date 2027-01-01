@@ -37,7 +37,7 @@ const el = {
   single: $('single'), grid: $('grid'), viewport: $('viewport'),
   empty: $('empty'), zoomHud: $('zoomHud'),
   prev: $('prev'), next: $('next'), play: $('play'), reverse: $('reverse'),
-  speed: $('speed'), live: $('live'), time: $('time'), counter: $('counter'),
+  speed: $('speed'), live: $('live'), time: $('time'), counter: $('counter'), timePick: $('timePick'),
   timeline: $('timeline'), timelineCanvas: $('timelineCanvas'),
   help: $('help'), helpBtn: $('helpBtn'), flash: $('flash'),
   offlineBadge: $('offlineBadge'), usage: $('usage'), helpUsage: $('helpUsage'),
@@ -70,6 +70,10 @@ const addDays = (day, n) => utcDay(Date.parse(day + 'T12:00:00Z') + n * DAY);
 function tzOffset(ms) {  // Sofia offset from UTC in ms at instant ms
   const p = Object.fromEntries(fmtParts.formatToParts(ms).map((x) => [x.type, x.value]));
   return Date.UTC(+p.year, p.month - 1, +p.day, +p.hour, +p.minute, +p.second) - Math.floor(ms / 1000) * 1000;
+}
+function sofiaToMs(day, hm) {  // 'YYYY-MM-DD', 'HH:MM' Sofia time -> epoch ms
+  const guess = Date.parse(`${day}T${hm}:00Z`);
+  return guess - tzOffset(guess - tzOffset(guess));
 }
 function localMidnight(day) {  // epoch ms of 00:00 Sofia time on local day
   const guess = Date.parse(day + 'T00:00:00Z');
@@ -704,8 +708,7 @@ async function show(idx) {
   }
 
   state.idx = idx;
-  el.time.textContent = isRange(state.day) ? fmtDayTime.format(t) : fmtTime.format(t);
-  el.counter.textContent = `${idx + 1} / ${n}`;
+  setClock(idx);
   drawTimeline();
   updateHash();
   preload(idx, state.dir || 1);
@@ -823,19 +826,82 @@ function drawTimeline() {
   }
 }
 
-function seekFromEvent(e) {
-  if (!state.times.length) return;
+// Seeking: the playhead and clock move at once; the frame itself is loaded
+// only when the pointer rests, so a drag doesn't queue a download per pixel.
+function setClock(idx) {
+  const t = state.times[idx];
+  el.time.textContent = isRange(state.day) ? fmtDayTime.format(t) : fmtTime.format(t);
+  el.counter.textContent = `${idx + 1} / ${state.times.length}`;
+}
+let seekTimer = 0;
+function seekIdx(idx, delay) {
+  const n = state.times.length;
+  if (!n) return;
+  idx = Math.max(0, Math.min(n - 1, idx));
+  setLive(false);
+  state.idx = idx;
+  setClock(idx);
+  drawTimeline();
+  clearTimeout(seekTimer);
+  seekTimer = setTimeout(() => show(idx), delay);
+}
+function idxAtX(clientX) {
   const r = el.timeline.getBoundingClientRect();
   const [r0, r1] = timelineRange();
-  const t = r0 + ((e.clientX - r.left) / r.width) * (r1 - r0);
-  setLive(false);
-  show(nearestIndex(state.times, t));
+  return nearestIndex(state.times, r0 + ((clientX - r.left) / r.width) * (r1 - r0));
 }
-let scrubbing = false;
-el.timeline.addEventListener('pointerdown', (e) => { scrubbing = true; el.timeline.setPointerCapture(e.pointerId); pause(); seekFromEvent(e); });
-el.timeline.addEventListener('pointermove', (e) => { if (scrubbing) seekFromEvent(e); });
-el.timeline.addEventListener('pointerup', () => { scrubbing = false; });
-el.timeline.addEventListener('pointercancel', () => { scrubbing = false; });
+// Mouse: the playhead follows the pointer. Touch: a tap jumps there; a drag
+// moves relative to where it started, at least 8 px per frame, so single
+// frames can be picked even when a day has ~150 of them on a narrow screen.
+const TOUCH_STEP_PX = 8, TAP_SLOP_PX = 6;
+let scrub = null;
+el.timeline.addEventListener('pointerdown', (e) => {
+  if (!state.times.length) return;
+  try { el.timeline.setPointerCapture(e.pointerId); } catch { /* synthetic */ }
+  pause();
+  scrub = { touch: e.pointerType !== 'mouse', x: e.clientX, idx: state.idx, moved: false };
+  if (!scrub.touch) seekIdx(idxAtX(e.clientX), 40);
+});
+el.timeline.addEventListener('pointermove', (e) => {
+  if (!scrub) return;
+  if (!scrub.touch) return seekIdx(idxAtX(e.clientX), 40);
+  const dx = e.clientX - scrub.x;
+  if (!scrub.moved && Math.abs(dx) < TAP_SLOP_PX) return;
+  scrub.moved = true;
+  const px = Math.max(TOUCH_STEP_PX, el.timeline.clientWidth / state.times.length);
+  seekIdx(scrub.idx + Math.round(dx / px), 150);
+});
+el.timeline.addEventListener('pointerup', (e) => {
+  if (scrub && scrub.touch && !scrub.moved) seekIdx(idxAtX(e.clientX), 0);
+  else if (scrub) seekIdx(state.idx, 0);
+  scrub = null;
+});
+el.timeline.addEventListener('pointercancel', () => { scrub = null; });
+
+// Tapping the clock opens the native time picker (date and time in a period).
+el.timePick.addEventListener('focus', syncTimePick);
+el.timePick.addEventListener('pointerdown', syncTimePick);
+function syncTimePick() {
+  if (!state.times.length) return;
+  const t = state.times[state.idx];
+  const p = Object.fromEntries(fmtParts.formatToParts(t).map((x) => [x.type, x.value]));
+  const hm = `${p.hour === '24' ? '00' : p.hour}:${p.minute}`;
+  if (isRange(state.day)) {
+    el.timePick.type = 'datetime-local';
+    el.timePick.value = `${p.year}-${p.month}-${p.day}T${hm}`;
+  } else {
+    el.timePick.type = 'time';
+    el.timePick.value = hm;
+  }
+}
+el.timePick.addEventListener('change', () => {
+  const v = el.timePick.value;
+  if (!v || !state.times.length) return;
+  pause();
+  const t = v.includes('T') ? sofiaToMs(v.slice(0, 10), v.slice(11, 16)) : sofiaToMs(state.day, v);
+  seekIdx(nearestIndex(state.times, t), 0);
+  el.timePick.blur();   // give the keys back to the viewer
+});
 new ResizeObserver(drawTimeline).observe(el.timeline);
 
 // ---------------------------------------------------------------- playback
@@ -1108,6 +1174,7 @@ const SHORTCUTS = [
     [['Home', 'End'], 'First / last frame of the day'],
     [['[', ']'], 'Slower / faster'],
     [['L'], 'Live (latest frame, auto refresh)'],
+    [['T'], 'Go to a time (or click the clock)'],
   ]],
   ['Navigation', [
     [['C', 'Shift C'], 'Next / previous camera'],
@@ -1136,7 +1203,9 @@ const GESTURES = [
     [['Tap'], 'Show / hide controls (landscape)'],
   ]],
   ['Timeline', [
-    [['Drag'], 'Scrub through the day'],
+    [['Tap'], 'Jump to that time'],
+    [['Drag'], 'Step frame by frame (8 px per frame)'],
+    [['Tap the clock'], 'Pick an exact time'],
   ]],
 ];
 
@@ -1170,7 +1239,7 @@ el.help.addEventListener('click', (e) => { if (e.target === el.help || e.target.
 buildHelp();
 
 document.addEventListener('keydown', (e) => {
-  if (e.target.tagName === 'SELECT' || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.target.tagName === 'SELECT' || e.target.tagName === 'INPUT' || e.ctrlKey || e.metaKey || e.altKey) return;
   if (!el.help.hidden) {
     if (e.key === 'Escape' || e.key === '?') { e.preventDefault(); toggleHelp(false); }
     return;
@@ -1189,6 +1258,7 @@ document.addEventListener('keydown', (e) => {
     case '[': changeSpeed(-1); break;
     case ']': changeSpeed(1); break;
     case 'l': setLive(!state.live); break;
+    case 't': syncTimePick(); el.timePick.focus(); try { el.timePick.showPicker(); } catch { /* not supported */ } break;
     case 'c': selectCamera(visibleCameras().findIndex((c) => c.id === state.cam) + (e.shiftKey ? -1 : 1)); break;
     case 'm': cycleGroup(e.shiftKey ? -1 : 1); break;
     case ',': case '<': changeDay(-1); break;
